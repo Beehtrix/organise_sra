@@ -387,13 +387,14 @@ def run(a, eutils=None, skipped_path=None):
     layout.out(out, "manifest.json").write_text(json.dumps(m, ensure_ascii=False, indent=1), encoding="utf-8")
     how = (f"增量 (上次 {prev[0]['date']}): 新增 {len(added)}、更新 {len(upd)}、删除 {len(removed)} run"
            if prev else "全量")
+    scope_note = (f"; scope=all: 另有 {m['scope_extra']} 个 run 只靠 [All Fields] 命中 "
+                  "(lists/runs_scope_extra.tsv)") if m.get("scope") == "all" else ""
     lines = [f"{m['mode']}: {m['term'] or a.runs or a.runinfo_file or 'runs/projects'}",
              f"{m['experiments']} experiment / {m['runs']} run; BioProject 为空 {m['empty_bioproject']}",
-             f"{how}; {time.time() - t0:.1f} s" + ("; 新 run 见 state/runs_new.txt" if added and old_rows else ""),
+             f"{how}; {time.time() - t0:.1f} s" + ("; 新 run 见 state/runs_new.txt" if added and old_rows else "") + scope_note,
              f"-> {out / 'runinfo.tsv'}"]
-    if m.get("scope") == "all":
-        lines.append(f"scope=all: 另有 {m['scope_extra']} 个 run 只靠 [All Fields] 命中 (lists/runs_scope_extra.tsv)")
-    lines += [f"警告: {x}" for x in m["problems"]]
+    if m["problems"]:                              # 摘要最多 5 行: 多条警告合并到第 5 行, 不被 scope 行挤掉
+        lines.append("；".join(f"警告: {x}" for x in m["problems"]))
     summary("01_runinfo", lines)
     return 0 if m["ok"] else 1
 

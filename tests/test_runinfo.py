@@ -711,3 +711,11 @@ def test_history_esummary_uses_one_based_retstart_for_multiple_pages():
     starts = [int(parse_qs(urlparse(u).query)["retstart"][0])
               for u in t.urls if "esummary.fcgi" in u]
     assert sorted(starts) == [1, 3]
+
+
+def test_scope_all_skipped_warning_survives_summary_line_cap(project, capsys):
+    rc, _ = run01(["--name", TAXON, "--taxon", "Polynoidae", "--taxid", "46593", "--scope", "all"], _partial_run_rules())
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "scope=all:" in out
+    assert "警告:" in out and "跳过" in out

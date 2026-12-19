@@ -1,5 +1,7 @@
 """stats: 类群 SRA 数据类型分布 (粗 / 精口径), 全离线."""
 import csv
+import json
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -124,3 +126,36 @@ def test_taxon_source_fetches_without_saving(tmp_path, monkeypatch, capsys):
     assert cli.main(["stats", "Polynoidae", "--no-log", "--keep", "k/r.tsv"]) == 0
     assert (tmp_path / "k" / "r.tsv").exists()
     capsys.readouterr()
+
+
+def test_partial_taxon_preserves_metadata_in_notes_and_sidecars(tmp_path, monkeypatch, capsys):
+    """stats 的类群检索遇到不可返回 UID: 统计 Notes 与保存的 RunInfo 都保留 partial 信息."""
+    monkeypatch.chdir(tmp_path)
+
+    def fake_run(ns, eutils=None):
+        out = Path(ns.outdir)
+        (out / "runinfo.tsv").write_text(
+            "Run\tbases\tsize_MB\tLibraryStrategy\tLibrarySource\tLibrarySelection\tPlatform\tBioSample\tTaxID\n"
+            "SRR1\t1000000000\t10\tWGS\tGENOMIC\tRANDOM\tILLUMINA\tS1\t1\n", encoding="utf-8")
+        (out / "state").mkdir()
+        (out / "lists").mkdir()
+        (out / "state" / "manifest.json").write_text(json.dumps(
+            {"partial": True, "problems": ["1 条记录 NCBI 无法返回, 已跳过 (见 lists/records_skipped.txt)"]}), encoding="utf-8")
+        (out / "lists" / "records_skipped.txt").write_text("1\t22\n", encoding="utf-8")
+        return 0
+
+    monkeypatch.setattr(stats.runinfo, "run", fake_run)
+    monkeypatch.setattr("organise_sra.core.network.require_route", lambda **k: None)
+    out = tmp_path / "s.xlsx"
+    keep = tmp_path / "kept" / "r.tsv"
+    assert cli.main(["stats", "Polynoidae", "--no-log", "--out", str(out), "--keep", str(keep)]) == 0
+    captured = capsys.readouterr().out
+    assert "RunInfo 不完整 (partial)" in captured and "已跳过" in captured
+    with zipfile.ZipFile(out) as z:
+        blob = "".join(z.read(n).decode("utf-8", errors="ignore") for n in z.namelist() if n.endswith(".xml"))
+    assert "RunInfo 不完整 (partial)" in blob and "已跳过" in blob
+    assert (keep.with_name(keep.name + ".records_skipped.txt")).read_text(encoding="utf-8").split() == ["1", "22"]
+    saved = json.loads((keep.with_name(keep.name + ".manifest.json")).read_text(encoding="utf-8"))
+    assert saved["partial"] is True
+    assert (out.with_name(out.name + ".records_skipped.txt")).exists()
+    assert (out.with_name(out.name + ".manifest.json")).exists()
