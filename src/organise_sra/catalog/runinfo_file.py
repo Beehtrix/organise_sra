@@ -6,6 +6,7 @@
 import argparse
 import contextlib
 import csv
+import json
 import shutil
 import sys
 import tempfile
@@ -49,31 +50,47 @@ def run(a, eutils=None):
     to_stdout = a.out == "-"
     out = None if to_stdout else Path(a.out or f"{name_of(a)}_runinfo.tsv")
     skipped_side = manifest_side = None
-    if tmp:
-        side_base = out if out is not None else Path(f"{name_of(a)}_runinfo")
+    side_base = out if out is not None else (Path(f"{name_of(a)}_runinfo") if tmp else None)
+    if side_base is not None:
         skipped_side = side_base.with_name(side_base.name + ".records_skipped.txt")
         manifest_side = side_base.with_name(side_base.name + ".manifest.json")
     ns = argparse.Namespace(**{**vars(a), "outdir": str(st), "report_dir": None, "full": False, "full_days": 30})   # fetch 自己没有这些选项, 给步骤的默认值
     try:
         # stdout 模式: 步骤的进度摘要改走 stderr, 标准输出只留数据
         with contextlib.redirect_stdout(sys.stderr) if to_stdout else contextlib.nullcontext():
-            rc = runinfo.run(ns, eutils=eutils, skipped_path=skipped_side)
+            rc = runinfo.run(ns, eutils=eutils, skipped_path=skipped_side if tmp else None)
         src = st / "runinfo.tsv"
         if not src.exists():
             return rc or 1
-        if tmp and skipped_side is not None and skipped_side.exists():
-            manifest_src = st / "state" / "manifest.json"
-            if manifest_side is not None and manifest_src.exists():
+        # Both temporary and persistent state directories write provenance under st; mirror it beside the delivered output file.
+        manifest_src = st / "state" / "manifest.json"
+        skipped_src = skipped_side if tmp else st / "lists" / "records_skipped.txt"
+        partial = False
+        if manifest_src.exists():
+            try:
+                partial = bool(json.loads(manifest_src.read_text(encoding="utf-8")).get("partial"))
+            except (OSError, ValueError):
+                partial = False
+        if skipped_src is not None and skipped_src.exists():
+            partial = True
+        if manifest_side is not None:
+            if partial and manifest_src.exists():
                 manifest_side.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(manifest_src, manifest_side)
-        elif manifest_side is not None:
-            manifest_side.unlink(missing_ok=True)
+            else:
+                manifest_side.unlink(missing_ok=True)
+        if skipped_side is not None and not tmp:
+            if partial and skipped_src is not None and skipped_src.exists():
+                skipped_side.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(skipped_src, skipped_side)
+            else:
+                skipped_side.unlink(missing_ok=True)
         if to_stdout:
             if a.format == "tsv":
                 sys.stdout.write(src.read_text(encoding="utf-8"))
             else:
                 _write_csv(src, sys.stdout)
-            if tmp and skipped_side is not None and skipped_side.exists():
+            if skipped_side is not None and skipped_side.exists():
                 note = f"[fetch] skipped records: {skipped_side}"
                 if manifest_side is not None and manifest_side.exists():
                     note += f"; manifest: {manifest_side}"
@@ -85,7 +102,7 @@ def run(a, eutils=None):
         else:
             with open(out, "w", encoding="utf-8", newline="") as h:
                 _write_csv(src, h)
-        if tmp and skipped_side is not None and skipped_side.exists():
+        if skipped_side is not None and skipped_side.exists():
             note = f"[fetch] skipped records: {skipped_side}"
             if manifest_side is not None and manifest_side.exists():
                 note += f"; manifest: {manifest_side}"

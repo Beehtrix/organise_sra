@@ -135,6 +135,29 @@ def _read_rows(path):
     return read_tsv(path)
 
 
+def _saved_run_meta(path):
+    """读取保存的 RunInfo 旁边的 manifest / 跳过清单, 让 stats 的文件路径也保留 partial 信息."""
+    meta = {"partial": False, "skipped": 0, "problems": [], "skipped_report": None, "manifest": None}
+    manifest_path = path.with_name(path.name + ".manifest.json")
+    skipped_path = path.with_name(path.name + ".records_skipped.txt")
+    if manifest_path.exists():
+        try:
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            manifest = {}
+        meta["partial"] = bool(manifest.get("partial"))
+        meta["problems"] = list(manifest.get("problems") or [])
+        meta["manifest"] = str(manifest_path)
+    if skipped_path.exists():
+        try:
+            meta["skipped"] = sum(1 for x in skipped_path.read_text(encoding="utf-8").splitlines() if x.strip())
+        except OSError:
+            meta["skipped"] = 0
+        meta["partial"] = True
+        meta["skipped_report"] = str(skipped_path)
+    return meta
+
+
 def _fetch_runinfo(a, eutils):
     """类群检索: 增量缓存放临时目录, 用完即删; --keep 才把 runinfo.tsv 复制出来.
     -> (列名, 行, 元数据). 部分结果会把跳过报告与 manifest 保留在保存的 RunInfo/统计文件旁边."""
@@ -315,6 +338,7 @@ def run(a, eutils=None):
         cols_in, rows, run_meta = _fetch_runinfo(a, eutils)
     else:
         cols_in, rows = _read_rows(path)
+        run_meta = _saved_run_meta(path)
         if a.keep is not None:
             print("[stats] --keep 只对类群检索有效, 已忽略")
     has_cat = "category_derived" in cols_in

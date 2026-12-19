@@ -89,5 +89,47 @@ def test_fetch_partial_preserves_skip_report_and_manifest(tmp_path, monkeypatch,
     assert "out.tsv.records_skipped.txt" in captured and "out.tsv.manifest.json" in captured
 
 
+def test_fetch_state_dir_refreshes_output_sidecars(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    stage = {"partial": True}
+
+    def fake_run(ns, eutils=None, skipped_path=None):
+        st = Path(ns.outdir)
+        st.mkdir(parents=True, exist_ok=True)
+        (st / "runinfo.tsv").write_text("Run\nSRR1\n", encoding="utf-8")
+        (st / "state").mkdir(exist_ok=True)
+        m = {"partial": stage["partial"], "experiments": 1 if stage["partial"] else 2}
+        (st / "state" / "manifest.json").write_text(json.dumps(m), encoding="utf-8")
+        if stage["partial"]:
+            if skipped_path is not None:
+                Path(skipped_path).write_text("1\t22\n", encoding="utf-8")
+            else:
+                (st / "lists").mkdir(exist_ok=True)
+                (st / "lists" / "records_skipped.txt").write_text("1\t22\n", encoding="utf-8")
+        else:
+            (st / "lists" / "records_skipped.txt").unlink(missing_ok=True)
+        return 0
+
+    monkeypatch.setattr(runinfo_file.runinfo, "run", fake_run)
+    out = tmp_path / "out.tsv"
+    skipped = out.with_name(out.name + ".records_skipped.txt")
+    manifest = out.with_name(out.name + ".manifest.json")
+    assert runinfo_file.main(["--taxon", "Polynoidae", "--taxid", "46593", "--out", str(out)]) == 0
+    assert skipped.read_text(encoding="utf-8").split() == ["1", "22"]
+    assert json.loads(manifest.read_text(encoding="utf-8"))["partial"] is True
+
+    # Re-running with a state directory and complete data must clear the stale sidecars.
+    stage["partial"] = False
+    assert runinfo_file.main(["--taxon", "Polynoidae", "--taxid", "46593", "--out", str(out), "--state-dir", "cache"]) == 0
+    assert not skipped.exists() and not manifest.exists()
+
+    # A partial state-dir run must publish its state-side provenance next to the output again.
+    stage["partial"] = True
+    assert runinfo_file.main(["--taxon", "Polynoidae", "--taxid", "46593", "--out", str(out), "--state-dir", "cache"]) == 0
+    assert skipped.read_text(encoding="utf-8").split() == ["1", "22"]
+    assert json.loads(manifest.read_text(encoding="utf-8"))["partial"] is True
+    capsys.readouterr()
+
+
 def r_header(p):
     return p.read_text(encoding="utf-8").splitlines()[0].split("\t")[0]

@@ -159,3 +159,23 @@ def test_partial_taxon_preserves_metadata_in_notes_and_sidecars(tmp_path, monkey
     assert saved["partial"] is True
     assert (out.with_name(out.name + ".records_skipped.txt")).exists()
     assert (out.with_name(out.name + ".manifest.json")).exists()
+
+
+def test_saved_partial_runinfo_relays_metadata_to_notes_and_export(tmp_path, capsys):
+    runinfo = tmp_path / "partial.tsv"
+    runinfo.write_text(
+        "Run\tbases\tsize_MB\tLibraryStrategy\tLibrarySource\tPlatform\tBioSample\tTaxID\n"
+        "SRR1\t1000000000\t10\tWGS\tGENOMIC\tILLUMINA\tS1\t1\n", encoding="utf-8")
+    (tmp_path / "partial.tsv.manifest.json").write_text(json.dumps({
+        "partial": True,
+        "problems": ["1 条记录 NCBI 无法返回, 已跳过 (见 partial.tsv.records_skipped.txt)"],
+    }), encoding="utf-8")
+    (tmp_path / "partial.tsv.records_skipped.txt").write_text("1\t22\n", encoding="utf-8")
+    out = tmp_path / "stats.xlsx"
+
+    assert cli.main(["stats", str(runinfo), "--out", str(out)]) == 0
+    captured = capsys.readouterr().out
+    assert "RunInfo 不完整 (partial)" in captured and "已跳过" in captured
+    with zipfile.ZipFile(out) as z:
+        blob = "".join(z.read(n).decode("utf-8", errors="ignore") for n in z.namelist() if n.endswith(".xml"))
+    assert "RunInfo 不完整 (partial)" in blob and "已跳过" in blob
