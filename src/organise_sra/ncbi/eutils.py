@@ -44,11 +44,13 @@ class EutilsTransportError(EutilsError):
 def _fatal_transport_exception(exc):
     """True when a transport failure is global, not possibly record-local.
 
-    5xx responses and truncated reads can be caused by one bad record in an
-    EFetch batch; let the caller bisect those and isolate the record.
+    HTTP 500 and truncated reads can be caused by one bad record in an EFetch
+    batch; let the caller bisect those and isolate the record. Service-wide
+    statuses such as 502/503/504 stay fatal so an outage cannot be recorded as
+    skipped records.
     """
     if isinstance(exc, urllib.error.HTTPError):
-        return not (500 <= getattr(exc, "code", 0) < 600)
+        return getattr(exc, "code", 0) != 500
     if isinstance(exc, http.client.HTTPException):
         return False
     return True
@@ -291,8 +293,9 @@ class Eutils:
             return [], {}
         def one(start):
             n = min(batch, count - start)
+            # ESummary retstart is one-based (the first DocSum is 1), unlike EFetch.
             body = self.get("esummary.fcgi", {"db": "sra", "WebEnv": webenv, "query_key": query_key,
-                                             "retstart": start, "retmax": n, "retmode": "json"}, expect="json")
+                                             "retstart": start + 1, "retmax": n, "retmode": "json"}, expect="json")
             res = json.loads(body).get("result", {})
             uids = [str(u) for u in res.get("uids", [])]
             exp = {}

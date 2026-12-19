@@ -650,3 +650,64 @@ def test_runinfo_propagates_transport_outage_in_esummary(project):
     assert rc == 1
     assert len([u for u in t.urls if "esummary" in u]) == 5
     assert not any("id=22" in u for u in t.urls)
+
+
+def test_efetch_history_propagates_503_outage_before_bisecting():
+    from urllib.error import HTTPError
+
+    from organise_sra.ncbi.eutils import EutilsError
+
+    header = RUNINFO.splitlines()[0]
+    r1 = RUNINFO.splitlines()[1]
+
+    def efetch_body(url):
+        q = parse_qs(urlparse(url).query)
+        if q.get("retstart", ["0"])[0] == "0":
+            return header + "\n" + r1 + "\n"
+        raise HTTPError(url, 503, "Service Unavailable", {}, None)
+
+    eu, t = fake_eutils([("efetch.fcgi", efetch_body)])
+    with pytest.raises(EutilsError, match="503"):
+        list(eu.efetch_history("sra", "W", "1", 4, rettype="runinfo", retmode="text", page=2))
+    assert len(t.urls) == 1 + eu.retries
+    assert eu.skipped == []
+
+
+def test_fill_missing_propagates_503_outage_from_esummary():
+    from urllib.error import HTTPError
+
+    from organise_sra.catalog.runinfo import fill_missing
+    from organise_sra.ncbi.eutils import EutilsError
+    from organise_sra.ncbi.parse import parse_runinfo
+
+    header = RUNINFO.splitlines()[0]
+    rows = parse_runinfo(header + "\n" + RUNINFO.splitlines()[1] + "\n")
+
+    def esummary_body(url):
+        raise HTTPError(url, 503, "Service Unavailable", {}, None)
+
+    eu, t = fake_eutils([("esummary.fcgi", esummary_body)])
+    with pytest.raises(EutilsError, match="503"):
+        fill_missing(eu, ["11", "22"], rows)
+    assert len([u for u in t.urls if "esummary" in u]) == eu.retries
+
+
+def test_history_esummary_uses_one_based_retstart_for_multiple_pages():
+    all_uids = ["11", "22", "33"]
+
+    def esummary_body(url):
+        q = parse_qs(urlparse(url).query)
+        start, n = int(q["retstart"][0]), int(q["retmax"][0])
+        page = all_uids[start - 1:start - 1 + n]
+        res = {"uids": page}
+        for u in page:
+            res[u] = {"uid": u, "expxml": f'<Experiment acc="SRX{u[-1]}"/>'}
+        return json.dumps({"result": res})
+
+    eu, t = fake_eutils([("esummary.fcgi", esummary_body)])
+    uids, exp = eu.sra_history_experiments("W", "1", 3, batch=2)
+    assert uids == all_uids
+    assert exp == {"11": "SRX1", "22": "SRX2", "33": "SRX3"}
+    starts = [int(parse_qs(urlparse(u).query)["retstart"][0])
+              for u in t.urls if "esummary.fcgi" in u]
+    assert sorted(starts) == [1, 3]
