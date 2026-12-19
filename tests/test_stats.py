@@ -229,6 +229,41 @@ def test_inventory_runinfo_partial_metadata_reaches_stats_and_export(tmp_path, c
     assert (out.with_name(out.name + ".records_skipped.txt")).read_text(encoding="utf-8").split() == ["1", "22"]
 
 
+def test_inventory_overwrite_clears_stale_filename_sidecars(tmp_path, capsys):
+    from conftest import FIX, TAXON
+
+    d = tmp_path / "Proj_sra"
+    d.mkdir()
+    (d / "runinfo.tsv").write_text("Run\nSRR0\n", encoding="utf-8")
+    (d / "runinfo.tsv.manifest.json").write_text(json.dumps({
+        "partial": True,
+        "problems": ["old partial fetch"],
+    }), encoding="utf-8")
+    (d / "runinfo.tsv.records_skipped.txt").write_text("1\t22\n", encoding="utf-8")
+
+    assert cli.main(["inventory", "--only", "runinfo", "--name", TAXON,
+                     "--runinfo-file", str(FIX / "runinfo.csv"), "--outdir", str(d)]) == 0
+    capsys.readouterr()
+    assert not (d / "runinfo.tsv.manifest.json").exists()
+    assert not (d / "runinfo.tsv.records_skipped.txt").exists()
+
+    out = tmp_path / "inventory-stats.xlsx"
+    assert cli.main(["stats", str(d / "runinfo.tsv"), "--out", str(out)]) == 0
+    captured = capsys.readouterr().out
+    assert "RunInfo 不完整 (partial)" not in captured
+    assert "已跳过" not in captured
+    assert not (out.with_name(out.name + ".manifest.json")).exists()
+    assert not (out.with_name(out.name + ".records_skipped.txt")).exists()
+
+    # Even if a stale filename sidecar reappears, project state wins for a project runinfo.tsv.
+    (d / "runinfo.tsv.manifest.json").write_text(json.dumps({"partial": True}), encoding="utf-8")
+    (d / "runinfo.tsv.records_skipped.txt").write_text("1\t22\n", encoding="utf-8")
+    assert cli.main(["stats", str(d / "runinfo.tsv"), "--out", str(out)]) == 0
+    captured = capsys.readouterr().out
+    assert "RunInfo 不完整 (partial)" not in captured
+    assert not (out.with_name(out.name + ".manifest.json")).exists()
+
+
 def test_file_stats_export_syncs_and_clears_partial_sidecars(tmp_path, capsys):
     partial = tmp_path / "partial.tsv"
     partial.write_text(

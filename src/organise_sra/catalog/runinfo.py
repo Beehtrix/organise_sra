@@ -60,6 +60,10 @@ def fill_missing(eu, uids, rows, history=None, snapshot=None):
     try:
         if history:
             uids, exp = eu.sra_history_experiments(history["webenv"], history["query_key"], history["count"])
+            if len(uids) != history["count"]:
+                # A short ESummary snapshot cannot verify UID order, so UID repairs
+                # (and the history offsets they would filter) must wait for a full one.
+                return rows, [], set()
             if snapshot is not None:
                 snapshot["uids"] = list(uids)
         else:
@@ -424,6 +428,10 @@ def run(a, eutils=None, skipped_path=None):
     if m["mode"] == "taxon":
         layout.out(out, "sra_uids.txt").write_text("".join(u + "\n" for u in (uids or [])))
     write_tsv(out / "runinfo.tsv", cols, df)
+    # The project manifest/lists are authoritative; stale filename sidecars from an
+    # earlier partial fetch saved under runinfo.tsv must not outlive this rewrite.
+    for sidecar in (out / "runinfo.tsv.manifest.json", out / "runinfo.tsv.records_skipped.txt"):
+        sidecar.unlink(missing_ok=True)
     layout.out(out, "manifest.json").write_text(json.dumps(m, ensure_ascii=False, indent=1), encoding="utf-8")
     how = (f"增量 (上次 {prev[0]['date']}): 新增 {len(added)}、更新 {len(upd)}、删除 {len(removed)} run"
            if prev else "全量")

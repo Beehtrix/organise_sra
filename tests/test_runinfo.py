@@ -666,6 +666,45 @@ def test_history_snapshot_uids_drive_missing_repair(project):
     assert (project / "state" / "sra_uids.txt").read_text(encoding="utf-8").split() == ["11", "33"]
 
 
+def test_incomplete_history_snapshot_does_not_apply_uid_repairs(project):
+    header = RUNINFO.splitlines()[0]
+    r1 = RUNINFO.splitlines()[1]
+    r22 = r1.replace("SRR1", "SRR2").replace("SRX1", "SRX2")
+
+    def esearch_body(url):
+        if "usehistory" in url:
+            return esearch_json(3)
+        return esearch_json(3, ["11", "22", "33"])
+
+    def efetch_body(url):
+        q = parse_qs(urlparse(url).query)
+        if "id" in q:
+            if q["id"][0] == "22":
+                return header + "\n" + r22 + "\n"
+            raise AssertionError(f"unexpected id {q['id'][0]}")
+        if q.get("retstart", ["0"])[0] == "0" and q.get("retmax", ["1"])[0] == "1":
+            return header + "\n" + r1 + "\n"        # history position 0 (UID 11) succeeds
+        return ""                                      # positions 1 and 2 (22, 33) fail
+
+    def esummary_body(url):
+        q = parse_qs(urlparse(url).query)
+        if "WebEnv" in q:
+            return json.dumps({"result": {"uids": ["11", "22"],     # short of count 3
+                                          "11": {"uid": "11", "expxml": '<Experiment acc="SRX1"/>'},
+                                          "22": {"uid": "22", "expxml": '<Experiment acc="SRX2"/>'}}})
+        raise AssertionError(f"stale UID snapshot used: {url}")
+
+    rc, t = run01(["--name", TAXON, "--taxid", "46593"],
+                  [("esummary.fcgi", esummary_body), ("efetch.fcgi", efetch_body),
+                   ("esearch.fcgi", esearch_body)])
+    assert rc == 0
+    m = manifest(project)
+    assert m["ok"] is True and m["experiments"] == 1 and m["partial"] is True
+    assert not any("id=" in u for u in t.urls)       # no repair from an incomplete snapshot
+    assert (project / "lists" / "records_skipped.txt").read_text(encoding="utf-8") == "1\t\n2\t\n"
+    assert "SRR2" not in (project / "runinfo.tsv").read_text(encoding="utf-8")
+
+
 def test_history_esummary_failure_does_not_map_offsets_to_stale_uids(project):
     from urllib.error import HTTPError
 

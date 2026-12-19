@@ -143,9 +143,10 @@ def _saved_run_meta(path):
     if path.name in ("table.tsv", "runinfo.tsv"):
         project_manifest = path.parent / "state" / "manifest.json"
         project_skipped = path.parent / "lists" / "records_skipped.txt"
-        if not manifest_path.is_file() and project_manifest.is_file():
+        if project_manifest.is_file():
+            # A project directory's state is authoritative; ignore stale filename
+            # sidecars left by a partial fetch saved over runinfo.tsv/table.tsv.
             manifest_path = project_manifest
-        if not skipped_path.is_file() and project_skipped.is_file():
             skipped_path = project_skipped
     if manifest_path.is_file():
         meta["_manifest_source"] = str(manifest_path)
