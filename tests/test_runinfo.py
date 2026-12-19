@@ -1,5 +1,6 @@
 import json
 from pathlib import Path
+from urllib.parse import parse_qs, urlparse
 
 import pytest
 from conftest import FIX, TAXON, fake_eutils, load_step
@@ -196,3 +197,67 @@ def test_runs_not_found_cleared_in_other_modes(project, tmp_path):
     (d / "lists" / "runs_not_found.txt").write_text("SRR_OLD\n")
     run01(["--name", TAXON, "--runinfo-file", str(FIX / "runinfo.csv")], [])
     assert not (d / "lists" / "runs_not_found.txt").exists()
+
+
+def test_efetch_history_skips_a_record_the_server_cannot_return():
+    def efetch(url):
+        q = parse_qs(urlparse(url).query)
+        start, n = int(q["retstart"][0]), int(q["retmax"][0])
+        return "" if start <= 1 < start + n else RUNINFO
+
+    eu, _ = fake_eutils([("efetch.fcgi", efetch)])
+    pages = list(eu.efetch_history("sra", "W", "1", 4, rettype="runinfo", retmode="text", page=2))
+    assert pages == [RUNINFO, RUNINFO] and eu.skipped == [("sra", 1)]
+
+
+def test_fill_missing_refetches_experiments_a_page_dropped_by_uid(project):
+    short = "\n".join(RUNINFO.splitlines()[:3]) + "\n"             # SRR1, SRR2 (SRX1)
+    missing_row = RUNINFO.split("\n\n")[1]                            # SRR3 (SRX2)
+
+    def esearch_body(url):
+        if "usehistory" in url:
+            return esearch_json(2)
+        return esearch_json(2, ["11", "22"])
+
+    esum = json.dumps({"result": {"uids": ["11", "22"],
+                                  "11": {"uid": "11", "expxml": '<Experiment acc="SRX1"/>'},
+                                  "22": {"uid": "22", "expxml": '<Experiment acc="SRX2"/>'}}})
+    rc, _ = run01(["--name", TAXON, "--taxid", "46593"],
+                  [("esummary.fcgi", esum), ("id=22", missing_row), ("WebEnv", short),
+                   ("esearch.fcgi", esearch_body)])
+    assert rc == 0
+    m = manifest(project)
+    assert m["ok"] is True and m["experiments"] == 2 and m["runs"] == 3
+    assert "SRR3" in (project / "runinfo.tsv").read_text(encoding="utf-8")
+    assert not (project / "lists" / "records_skipped.txt").exists()
+
+
+def test_runinfo_skips_a_record_ncbi_cannot_return(project):
+    one_row = "\n".join(RUNINFO.splitlines()[:2]) + "\n"              # SRR1 (SRX1)
+
+    def efetch_body(url):
+        if "id=22" in url:
+            return ""
+        q = parse_qs(urlparse(url).query)
+        if "retstart" in q:
+            start, n = int(q["retstart"][0]), int(q["retmax"][0])
+            if start <= 1 < start + n:
+                return ""
+        return one_row
+
+    def esearch_body(url):
+        if "usehistory" in url:
+            return esearch_json(2)
+        return esearch_json(2, ["11", "22"])
+
+    esum = json.dumps({"result": {"uids": ["11", "22"],
+                                  "11": {"uid": "11", "expxml": '<Experiment acc="SRX1"/>'},
+                                  "22": {"uid": "22", "expxml": '<Experiment acc="SRX2"/>'}}})
+    rc, _ = run01(["--name", TAXON, "--taxid", "46593"],
+                  [("esummary.fcgi", esum), ("efetch.fcgi", efetch_body),
+                   ("esearch.fcgi", esearch_body)])
+    assert rc == 0
+    m = manifest(project)
+    assert m["ok"] is True and m["experiments"] == 1 and m["runs"] == 1
+    assert any("跳过" in p for p in m["problems"])
+    assert (project / "lists" / "records_skipped.txt").read_text(encoding="utf-8").split() == ["1", "22"]

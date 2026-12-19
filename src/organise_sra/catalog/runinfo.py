@@ -49,6 +49,38 @@ def fetch(eu, term, r=None):
     return r["count"], rows
 
 
+def fill_missing(eu, uids, rows):
+    """esummary 列出全部 UID 的 Experiment, 与已取到的行对比; 缺的按 UID 重取 (失败批二分).
+    -> (rows + 补取的行, [(retstart, uid)]): 重试后仍取不到的 UID."""
+    if not uids:
+        return rows, []
+    try:
+        exp = eu.sra_experiments(uids)
+    except EutilsError:
+        return rows, []
+    have = {r.get("Experiment") for r in rows if r.get("Experiment")}
+    missing = [u for u in uids if exp.get(u) and exp[u] not in have]
+    if not missing:
+        return rows, []
+    skipped = []
+
+    def fetch_batch(batch, retries):
+        try:
+            return parse_runinfo(eu.efetch_ids("sra", batch, rettype="runinfo", retmode="text", retries=retries))
+        except EutilsError:
+            if len(batch) <= 1:
+                skipped.append(batch[0])
+                return []
+            mid = len(batch) // 2
+            return fetch_batch(batch[:mid], 2) + fetch_batch(batch[mid:], 2)
+
+    extra = []
+    for i in range(0, len(missing), UID_BATCH):
+        extra += fetch_batch(missing[i:i + UID_BATCH], eu.retries)
+    pos = {u: i for i, u in enumerate(uids)}
+    return rows + extra, [(pos.get(u, ""), u) for u in skipped]
+
+
 def previous(out, mode, key, full_days):
     """上次同模式、同检索式的成功结果 -> (manifest, 行); 不能增量时 None."""
     try:
@@ -141,6 +173,7 @@ def run(a, eutils=None):
     hard = []                                       # 使结果不可信的问题 -> ok=false, 退出码 1
     prev, refetched, removed, uids, t0 = None, None, [], None, time.time()
     all_uids = []
+    skipped_records = []                            # [(retstart, SRA UID)] NCBI 无法返回而跳过的记录
     write_list(layout.at(out, "runs_not_found.txt"), [])      # 清掉上次 --runs 留下的清单
     try:
         if a.runinfo_file:
@@ -223,6 +256,20 @@ def run(a, eutils=None):
             all_uids = list(uids)
             if len(uids) != n:                              # UID 列表与 history 不同步 (中途有新提交): 下次全量
                 uids = []
+            uid_at = {i: u for i, u in enumerate(all_uids)}
+            for db, retstart in eu.skipped:
+                if db == "sra":
+                    skipped_records.append((retstart, uid_at.get(retstart, "")))
+            if all_uids:
+                rows, missing_skipped = fill_missing(eu, all_uids, rows)
+                skipped_records += missing_skipped
+                seen_skipped, deduped = set(), []
+                for entry in skipped_records:
+                    key = entry[1] or f"@{entry[0]}"
+                    if key not in seen_skipped:
+                        seen_skipped.add(key)
+                        deduped.append(entry)
+                skipped_records = deduped
     except EutilsError as e:
         print(f"[01_runinfo] 失败: {e}")
         return 1
@@ -243,13 +290,20 @@ def run(a, eutils=None):
         if prev:                                    # 增量合并后对不上 -> 自动全量重取一次
             print(f"[01_runinfo] 增量结果 Experiment {m['experiments']} != {m['esearch_count']}, 改为全量")
             return run(argparse.Namespace(**{**vars(a), "full": True}), eutils=eu)
-        hard.append(f"唯一 Experiment {m['experiments']} != esearch Count {m['esearch_count']}")
+        if not (skipped_records and m["experiments"] + len(skipped_records) == m["esearch_count"]):
+            hard.append(f"唯一 Experiment {m['experiments']} != esearch Count {m['esearch_count']}")
     if m["mode"] == "taxon":
         try:
             m["scope_extra"] = write_scope_extra(eu, out, m, df, cols, all_uids, a)
         except EutilsError as e:
             print(f"[01_runinfo] 失败: {e}")
             return 1
+    skipped_file = layout.out(out, "records_skipped.txt")
+    if skipped_records:
+        skipped_file.write_text("".join(f"{pos}\t{uid}\n" for pos, uid in skipped_records), encoding="utf-8")
+        m["problems"].append(f"{len(skipped_records)} 条记录 NCBI 无法返回, 已跳过 (见 lists/records_skipped.txt)")
+    else:
+        skipped_file.unlink(missing_ok=True)
     m["problems"] = hard + m["problems"]
     m["ok"] = not hard
     m["incremental"] = bool(prev)
