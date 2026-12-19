@@ -441,6 +441,29 @@ def test_efetch_history_propagates_rate_limit_before_bisecting():
     assert eu.skipped == []
 
 
+def test_efetch_history_recovers_record_local_http_and_read_errors():
+    from http.client import IncompleteRead
+    from urllib.error import HTTPError
+
+    header = RUNINFO.splitlines()[0]
+    r1 = RUNINFO.splitlines()[1]
+
+    for make_error in (lambda url: HTTPError(url, 500, "Internal Server Error", {}, None),
+                       lambda url: IncompleteRead(b"partial")):
+        def efetch_body(url, make_error=make_error):
+            q = parse_qs(urlparse(url).query)
+            start, n = int(q.get("retstart", ["0"])[0]), int(q.get("retmax", ["1"])[0])
+            if start <= 1 < start + n:
+                raise make_error(url)
+            return header + "\n" + r1 + "\n"
+
+        eu, t = fake_eutils([("efetch.fcgi", efetch_body)])
+        bodies = list(eu.efetch_history("sra", "W", "1", 2, rettype="runinfo", retmode="text", page=2))
+        assert len(bodies) == 1 and "SRR1" in bodies[0]
+        assert eu.skipped == [("sra", 1)]
+        assert len(t.urls) < 20
+
+
 def test_fill_missing_propagates_rate_limit_before_bisecting():
     from urllib.error import HTTPError
 

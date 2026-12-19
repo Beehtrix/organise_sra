@@ -1,7 +1,13 @@
 """fetch: 只取 RunInfo 写一个文件 / stdout, 不建项目目录、不写 run.log (acceptance 7)."""
+import json
 from pathlib import Path
+from urllib.parse import parse_qs, urlparse
 
+from conftest import fake_eutils
+
+from organise_sra.catalog import runinfo_file
 from organise_sra.cli import main as cli
+from organise_sra.core.args import parse_strict
 
 FIX = Path(__file__).parent / "fixtures" / "runinfo.csv"
 
@@ -43,6 +49,44 @@ def test_fetch_state_dir_incremental(tmp_path, monkeypatch):
     assert (st / "runinfo.tsv").exists() and (st / "state" / "manifest.json").exists()
     assert (tmp_path / "a.tsv").read_text() == (tmp_path / "b.tsv").read_text()
     assert not (st / "run.log").exists() and not list(tmp_path.glob("*_sra"))
+
+
+def test_fetch_partial_preserves_skip_report_and_manifest(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    lines = FIX.read_text(encoding="utf-8-sig").splitlines()
+    header, r1 = lines[0], lines[1]
+
+    def esearch_body(url):
+        if "usehistory" in parse_qs(urlparse(url).query):
+            return json.dumps({"esearchresult": {"count": "2", "webenv": "WE", "querykey": "1", "idlist": []}})
+        return json.dumps({"esearchresult": {"count": "2", "webenv": "", "querykey": "", "idlist": ["11", "22"]}})
+
+    def efetch_body(url):
+        q = parse_qs(urlparse(url).query)
+        if "id=22" in url:
+            return ""
+        if "retstart" in q:
+            start, n = int(q["retstart"][0]), int(q["retmax"][0])
+            return header + "\n" + r1 + "\n" if start <= 0 < start + n else ""
+        return header + "\n" + r1 + "\n"
+
+    esum = json.dumps({"result": {"uids": ["11", "22"],
+                                  "11": {"uid": "11", "expxml": '<Experiment acc="SRX1"/>'},
+                                  "22": {"uid": "22", "expxml": '<Experiment acc="SRX2"/>'}}})
+    eu, _ = fake_eutils([("esearch.fcgi", esearch_body), ("esummary.fcgi", esum),
+                         ("efetch.fcgi", efetch_body)])
+    a = parse_strict(["--taxon", "Polynoidae", "--taxid", "46593", "--out", "out.tsv"],
+                     runinfo_file.add_arguments, "fetch")
+    assert runinfo_file.run(a, eutils=eu) == 0
+    assert "SRR1" in (tmp_path / "out.tsv").read_text(encoding="utf-8")
+    assert "SRR2" not in (tmp_path / "out.tsv").read_text(encoding="utf-8")
+    skipped = tmp_path / "out.tsv.records_skipped.txt"
+    manifest = tmp_path / "out.tsv.manifest.json"
+    assert skipped.read_text(encoding="utf-8").split() == ["1", "22"]
+    m = json.loads(manifest.read_text(encoding="utf-8"))
+    assert m["partial"] is True and m["experiments"] == 1
+    captured = capsys.readouterr().out
+    assert "out.tsv.records_skipped.txt" in captured and "out.tsv.manifest.json" in captured
 
 
 def r_header(p):

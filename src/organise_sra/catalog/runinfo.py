@@ -190,7 +190,7 @@ def main(argv, eutils=None):
     return run(parse_strict(argv, add_arguments, "runinfo"), eutils=eutils)
 
 
-def run(a, eutils=None):
+def run(a, eutils=None, skipped_path=None):
     source.check(a, need=True)
     eu = eutils or Eutils(*identity(a))
     out = data_dir(a)
@@ -328,7 +328,7 @@ def run(a, eutils=None):
     if m["mode"] == "taxon" and m["experiments"] != m["esearch_count"]:
         if prev:                                    # 增量合并后对不上 -> 自动全量重取一次
             print(f"[01_runinfo] 增量结果 Experiment {m['experiments']} != {m['esearch_count']}, 改为全量")
-            return run(argparse.Namespace(**{**vars(a), "full": True}), eutils=eu)
+            return run(argparse.Namespace(**{**vars(a), "full": True}), eutils=eu, skipped_path=skipped_path)
         if not (skipped_records and m["experiments"] + len(skipped_records) == m["esearch_count"]):
             hard.append(f"唯一 Experiment {m['experiments']} != esearch Count {m['esearch_count']}")
     if m["mode"] == "taxon":
@@ -337,10 +337,15 @@ def run(a, eutils=None):
         except EutilsError as e:
             print(f"[01_runinfo] 失败: {e}")
             return 1
-    skipped_file = layout.out(out, "records_skipped.txt")
+    skipped_file = Path(skipped_path) if skipped_path is not None else layout.out(out, "records_skipped.txt")
     if skipped_records:
+        skipped_file.parent.mkdir(parents=True, exist_ok=True)
         skipped_file.write_text("".join(f"{pos}\t{uid}\n" for pos, uid in skipped_records), encoding="utf-8")
-        m["problems"].append(f"{len(skipped_records)} 条记录 NCBI 无法返回, 已跳过 (见 lists/records_skipped.txt)")
+        try:
+            skipped_label = str(skipped_file.relative_to(out))
+        except ValueError:
+            skipped_label = str(skipped_file)
+        m["problems"].append(f"{len(skipped_records)} 条记录 NCBI 无法返回, 已跳过 (见 {skipped_label})")
         m["partial"] = True
     else:
         skipped_file.unlink(missing_ok=True)

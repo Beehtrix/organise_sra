@@ -46,28 +46,50 @@ def main(argv, eutils=None):
 def run(a, eutils=None):
     tmp = None if a.state_dir else tempfile.mkdtemp(prefix="osra_fetch_")
     st = Path(a.state_dir or tmp)
-    ns = argparse.Namespace(**{**vars(a), "outdir": str(st), "report_dir": None, "full": False, "full_days": 30})   # fetch 自己没有这些选项, 给步骤的默认值
     to_stdout = a.out == "-"
+    out = None if to_stdout else Path(a.out or f"{name_of(a)}_runinfo.tsv")
+    skipped_side = manifest_side = None
+    if tmp:
+        side_base = out if out is not None else Path(f"{name_of(a)}_runinfo")
+        skipped_side = side_base.with_name(side_base.name + ".records_skipped.txt")
+        manifest_side = side_base.with_name(side_base.name + ".manifest.json")
+    ns = argparse.Namespace(**{**vars(a), "outdir": str(st), "report_dir": None, "full": False, "full_days": 30})   # fetch 自己没有这些选项, 给步骤的默认值
     try:
         # stdout 模式: 步骤的进度摘要改走 stderr, 标准输出只留数据
         with contextlib.redirect_stdout(sys.stderr) if to_stdout else contextlib.nullcontext():
-            rc = runinfo.run(ns, eutils=eutils)
+            rc = runinfo.run(ns, eutils=eutils, skipped_path=skipped_side)
         src = st / "runinfo.tsv"
         if not src.exists():
             return rc or 1
+        if tmp and skipped_side is not None and skipped_side.exists():
+            manifest_src = st / "state" / "manifest.json"
+            if manifest_side is not None and manifest_src.exists():
+                manifest_side.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(manifest_src, manifest_side)
+        elif manifest_side is not None:
+            manifest_side.unlink(missing_ok=True)
         if to_stdout:
             if a.format == "tsv":
                 sys.stdout.write(src.read_text(encoding="utf-8"))
             else:
                 _write_csv(src, sys.stdout)
+            if tmp and skipped_side is not None and skipped_side.exists():
+                note = f"[fetch] skipped records: {skipped_side}"
+                if manifest_side is not None and manifest_side.exists():
+                    note += f"; manifest: {manifest_side}"
+                print(note, file=sys.stderr)
             return rc
-        out = Path(a.out or f"{name_of(a)}_runinfo.tsv")
         out.parent.mkdir(parents=True, exist_ok=True)
         if a.format == "tsv":
             shutil.copyfile(src, out)
         else:
             with open(out, "w", encoding="utf-8", newline="") as h:
                 _write_csv(src, h)
+        if tmp and skipped_side is not None and skipped_side.exists():
+            note = f"[fetch] skipped records: {skipped_side}"
+            if manifest_side is not None and manifest_side.exists():
+                note += f"; manifest: {manifest_side}"
+            print(note)
         print(f"[fetch] -> {out}")
         return rc
     finally:

@@ -11,12 +11,14 @@
 """
 import contextvars
 import csv
+import http.client
 import io
 import json
 import os
 import re
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
@@ -37,6 +39,19 @@ class EutilsError(RuntimeError):
 
 class EutilsTransportError(EutilsError):
     """Network, proxy or HTTP failure after all retries; not a per-record error."""
+
+
+def _fatal_transport_exception(exc):
+    """True when a transport failure is global, not possibly record-local.
+
+    5xx responses and truncated reads can be caused by one bad record in an
+    EFetch batch; let the caller bisect those and isolate the record.
+    """
+    if isinstance(exc, urllib.error.HTTPError):
+        return not (500 <= getattr(exc, "code", 0) < 600)
+    if isinstance(exc, http.client.HTTPException):
+        return False
+    return True
 
 
 def _history_session_error(exc):
@@ -185,7 +200,7 @@ class Eutils:
         query = urllib.parse.urlencode(p)
         # 长检索式 (如 200 个 accession OR) 用 POST, 否则 HTTP 414
         url, data = (BASE + endpoint, query.encode()) if len(query) > 1500 else (BASE + endpoint + "?" + query, None)
-        last, last_transport = None, False
+        last, last_fatal = None, False
         for i in range(retries):
             self._wait()
             start = time.monotonic()
@@ -201,15 +216,15 @@ class Eutils:
                 runlog.request("NCBI", endpoint, p, len(body), err, i + 1)
                 if err is None:
                     return body
-                last, last_transport = err, False
+                last, last_fatal = err, False
             except Exception as e:  # network / HTTP status
                 debug.trace_exception(f"NCBI {endpoint} attempt={i + 1} elapsed={time.monotonic() - start:.3f}s")
-                last, last_transport = f"{type(e).__name__}: {e}", True
+                last, last_fatal = f"{type(e).__name__}: {e}", _fatal_transport_exception(e)
                 runlog.request("NCBI", endpoint, p, None, last, i + 1)
             if i < retries - 1:
                 debug.trace(f"NCBI {endpoint} retry delay={2 ** i}s")
                 self.sleep(2 ** i)
-        cls = EutilsTransportError if last_transport else EutilsError
+        cls = EutilsTransportError if last_fatal else EutilsError
         raise cls(f"{endpoint} 失败 {retries} 次: {last}")
 
     def ena_text(self, url, what, tries=3):
