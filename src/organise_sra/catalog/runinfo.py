@@ -51,17 +51,18 @@ def fetch(eu, term, r=None):
 
 def fill_missing(eu, uids, rows):
     """esummary 列出全部 UID 的 Experiment, 与已取到的行对比; 缺的按 UID 重取 (失败批二分).
-    -> (rows + 补取的行, [(retstart, uid)]): 重试后仍取不到的 UID."""
+    -> (rows + 补取的行, [(retstart, uid)], 已恢复的 UID 集合): 重试后仍取不到的 UID."""
     if not uids:
-        return rows, []
+        return rows, [], set()
     try:
         exp = eu.sra_experiments(uids)
     except EutilsError:
-        return rows, []
+        return rows, [], set()
     have = {r.get("Experiment") for r in rows if r.get("Experiment")}
     missing = [u for u in uids if exp.get(u) and exp[u] not in have]
     if not missing:
-        return rows, []
+        recovered = {u for u in uids if exp.get(u) and exp[u] in have}
+        return rows, [], recovered
     skipped = []
 
     def fetch_batch(batch, retries):
@@ -77,8 +78,10 @@ def fill_missing(eu, uids, rows):
     extra = []
     for i in range(0, len(missing), UID_BATCH):
         extra += fetch_batch(missing[i:i + UID_BATCH], eu.retries)
+    final_have = {r.get("Experiment") for r in rows + extra if r.get("Experiment")}
+    recovered = {u for u in uids if exp.get(u) and exp[u] in final_have}
     pos = {u: i for i, u in enumerate(uids)}
-    return rows + extra, [(pos.get(u, ""), u) for u in skipped]
+    return rows + extra, [(pos.get(u, ""), u) for u in skipped], recovered
 
 
 def previous(out, mode, key, full_days):
@@ -88,7 +91,7 @@ def previous(out, mode, key, full_days):
         rows = read_tsv(out / "runinfo.tsv", required=False)[1]
     except (OSError, ValueError):
         return None
-    if old.get("mode") != mode or old.get("key") != key or not old.get("ok") or not rows:
+    if old.get("mode") != mode or old.get("key") != key or not old.get("ok") or old.get("partial") or not rows:
         return None
     try:
         age = (datetime.date.fromisoformat(today()) - datetime.date.fromisoformat(old["last_full"])).days
@@ -261,7 +264,8 @@ def run(a, eutils=None):
                 if db == "sra":
                     skipped_records.append((retstart, uid_at.get(retstart, "")))
             if all_uids:
-                rows, missing_skipped = fill_missing(eu, all_uids, rows)
+                rows, missing_skipped, recovered = fill_missing(eu, all_uids, rows)
+                skipped_records = [entry for entry in skipped_records if entry[1] not in recovered]
                 skipped_records += missing_skipped
                 seen_skipped, deduped = set(), []
                 for entry in skipped_records:
@@ -302,6 +306,7 @@ def run(a, eutils=None):
     if skipped_records:
         skipped_file.write_text("".join(f"{pos}\t{uid}\n" for pos, uid in skipped_records), encoding="utf-8")
         m["problems"].append(f"{len(skipped_records)} 条记录 NCBI 无法返回, 已跳过 (见 lists/records_skipped.txt)")
+        m["partial"] = True
     else:
         skipped_file.unlink(missing_ok=True)
     m["problems"] = hard + m["problems"]

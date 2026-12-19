@@ -275,8 +275,14 @@ class Eutils:
                     return []
                 return self._split_efetch(db, webenv, query_key, start, end, rettype, retmode, expect)
 
+        before_skipped = len(self.skipped)
         parts = self.map_parallel(one, range(0, count, page))
-        return [body for part in parts for body in part]
+        bodies = [body for part in parts for body in part]
+        if not bodies and len(self.skipped) > before_skipped:
+            skipped_n = len(self.skipped) - before_skipped
+            del self.skipped[before_skipped:]
+            raise EutilsError(f"efetch_history 未返回任何记录 ({skipped_n} 条均失败)")
+        return bodies
 
     def efetch_ids(self, db, ids, rettype="", retmode="xml", retries=None):
         """ids 可为 UID; db=sra 时也可直接给 SRR/ERR/DRR 号 (省去 esearch)."""

@@ -261,3 +261,77 @@ def test_runinfo_skips_a_record_ncbi_cannot_return(project):
     assert m["ok"] is True and m["experiments"] == 1 and m["runs"] == 1
     assert any("跳过" in p for p in m["problems"])
     assert (project / "lists" / "records_skipped.txt").read_text(encoding="utf-8").split() == ["1", "22"]
+
+
+def test_project_expansion_fails_strictly_when_history_skips(project, capsys):
+    one_row = "\n".join(RUNINFO.splitlines()[:2]) + "\n"
+
+    def efetch_body(url):
+        q = parse_qs(urlparse(url).query)
+        if q.get("retmax", [""])[0] != "1":
+            return ""
+        return one_row if q.get("retstart", ["0"])[0] == "0" else ""
+
+    rc, _ = run01(["--name", TAXON, "-p", "PRJNA1"],
+                  [("esearch", esearch_json(2)), ("efetch.fcgi", efetch_body)])
+    assert rc == 1
+    assert "无法完整返回" in capsys.readouterr().out
+
+
+def test_efetch_history_raises_when_every_record_fails():
+    from organise_sra.ncbi.eutils import EutilsError
+    eu, t = fake_eutils([("efetch.fcgi", "")])
+    with pytest.raises(EutilsError):
+        list(eu.efetch_history("sra", "W", "1", 2, rettype="runinfo", retmode="text"))
+    assert t.urls and eu.skipped == []
+
+
+def _partial_run_rules():
+    header = RUNINFO.splitlines()[0]
+    r1 = RUNINFO.splitlines()[1]
+    r2 = RUNINFO.splitlines()[2].replace("SRX1", "SRX2")
+
+    def esearch_body(url):
+        if "usehistory" in url:
+            return esearch_json(3)
+        return esearch_json(3, ["11", "22", "33"])
+
+    def efetch_body(url):
+        q = parse_qs(urlparse(url).query)
+        if "id" in q:
+            ids = q["id"][0]
+            if ids == "22,33":
+                return ""
+            if ids == "22":
+                return header + "\n" + r2 + "\n"
+            if ids == "33":
+                return ""
+            return ""
+        if q.get("retmax", [""])[0] == "1":
+            start = q.get("retstart", ["0"])[0]
+            return (header + "\n" + r1 + "\n") if start == "0" else ""
+        return ""
+
+    esum = json.dumps({"result": {"uids": ["11", "22", "33"],
+                                  "11": {"uid": "11", "expxml": '<Experiment acc="SRX1"/>'},
+                                  "22": {"uid": "22", "expxml": '<Experiment acc="SRX2"/>'},
+                                  "33": {"uid": "33", "expxml": '<Experiment acc="SRX3"/>'}}})
+    return [("esummary.fcgi", esum), ("efetch.fcgi", efetch_body), ("esearch.fcgi", esearch_body)]
+
+
+def test_recovered_uid_is_removed_from_skipped_records(project):
+    rc, _ = run01(["--name", TAXON, "--taxid", "46593"], _partial_run_rules())
+    assert rc == 0
+    m = manifest(project)
+    assert m["ok"] is True and m["experiments"] == 2 and m["partial"] is True
+    assert (project / "lists" / "records_skipped.txt").read_text(encoding="utf-8").split() == ["2", "33"]
+
+
+def test_partial_snapshot_is_not_reused_incrementally(project):
+    rules = _partial_run_rules()
+    rc1, _ = run01(["--name", TAXON, "--taxid", "46593"], rules)
+    assert rc1 == 0 and manifest(project)["incremental"] is False
+    rc2, _ = run01(["--name", TAXON, "--taxid", "46593"], rules)
+    assert rc2 == 0
+    m = manifest(project)
+    assert m["ok"] is True and m["incremental"] is False and m["partial"] is True
