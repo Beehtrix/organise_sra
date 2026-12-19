@@ -325,6 +325,10 @@ def run(a, eutils=None, skipped_path=None):
                     all_uids = list(uids)
                     if len(uids) != n:
                         uids, all_uids = [], []
+                else:
+                    # No verified same-history UID order (ESummary failed): do not
+                    # map history offsets with the older independent search.
+                    uids, all_uids = [], []
             uid_at = {i: u for i, u in enumerate(all_uids)}
             for db, retstart in eu.skipped:
                 if db == "sra":

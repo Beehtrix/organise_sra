@@ -666,6 +666,40 @@ def test_history_snapshot_uids_drive_missing_repair(project):
     assert (project / "state" / "sra_uids.txt").read_text(encoding="utf-8").split() == ["11", "33"]
 
 
+def test_history_esummary_failure_does_not_map_offsets_to_stale_uids(project):
+    from urllib.error import HTTPError
+
+    header = RUNINFO.splitlines()[0]
+    r1 = RUNINFO.splitlines()[1]
+
+    def esearch_body(url):
+        if "usehistory" in url:
+            return esearch_json(2)
+        return esearch_json(2, ["22", "11"])          # stale order, history is [11, 33]
+
+    def efetch_body(url):
+        q = parse_qs(urlparse(url).query)
+        if "id" in q:
+            raise AssertionError("no UID repair should run after ESummary failure")
+        if q.get("retstart", ["0"])[0] == "0" and q.get("retmax", ["1"])[0] == "1":
+            return header + "\n" + r1 + "\n"        # history position 0 (UID 11) succeeds
+        return ""                                      # page and position 1 (UID 33) fail
+
+    def esummary_body(url):
+        raise HTTPError(url, 500, "Internal Server Error", {}, None)
+
+    rc, t = run01(["--name", TAXON, "--taxid", "46593"],
+                  [("esummary.fcgi", esummary_body), ("efetch.fcgi", efetch_body),
+                   ("esearch.fcgi", esearch_body)])
+    assert rc == 0
+    m = manifest(project)
+    assert m["ok"] is True and m["experiments"] == 1 and m["partial"] is True
+    skipped = (project / "lists" / "records_skipped.txt").read_text(encoding="utf-8")
+    assert skipped == "1\t\n"                         # position 1 skipped, UID unknown
+    assert "11" not in skipped                        # UID 11 was fetched, not skipped
+    assert (project / "state" / "sra_uids.txt").read_text(encoding="utf-8") == ""
+
+
 def test_runinfo_propagates_transport_outage_in_esummary(project):
     from urllib.error import URLError
 

@@ -140,7 +140,7 @@ def _saved_run_meta(path):
     meta = {"partial": False, "skipped": 0, "problems": [], "skipped_report": None, "manifest": None}
     manifest_path = path.with_name(path.name + ".manifest.json")
     skipped_path = path.with_name(path.name + ".records_skipped.txt")
-    if path.name == "table.tsv":
+    if path.name in ("table.tsv", "runinfo.tsv"):
         project_manifest = path.parent / "state" / "manifest.json"
         project_skipped = path.parent / "lists" / "records_skipped.txt"
         if not manifest_path.is_file() and project_manifest.is_file():

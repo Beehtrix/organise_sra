@@ -204,6 +204,31 @@ def test_project_state_partial_metadata_reaches_stats_and_export(tmp_path, capsy
     assert (out.with_name(out.name + ".records_skipped.txt")).read_text(encoding="utf-8").split() == ["1", "22"]
 
 
+def test_inventory_runinfo_partial_metadata_reaches_stats_and_export(tmp_path, capsys):
+    d = tmp_path / "Proj_sra"
+    d.mkdir()
+    (d / "runinfo.tsv").write_text(
+        "Run\tbases\tsize_MB\tLibraryStrategy\tLibrarySource\tLibrarySelection\tPlatform\tBioSample\tTaxID\n"
+        "SRR1\t1000000000\t10\tWGS\tGENOMIC\tRANDOM\tILLUMINA\tS1\t1\n", encoding="utf-8")
+    (d / "state").mkdir()
+    (d / "lists").mkdir()
+    (d / "state" / "manifest.json").write_text(json.dumps({
+        "partial": True,
+        "problems": ["1 条记录 NCBI 无法返回, 已跳过 (见 lists/records_skipped.txt)"],
+    }), encoding="utf-8")
+    (d / "lists" / "records_skipped.txt").write_text("1\t22\n", encoding="utf-8")
+    out = tmp_path / "inventory-stats.xlsx"
+
+    assert cli.main(["stats", str(d / "runinfo.tsv"), "--out", str(out)]) == 0
+    captured = capsys.readouterr().out
+    assert "RunInfo 不完整 (partial)" in captured and "已跳过" in captured
+    with zipfile.ZipFile(out) as z:
+        blob = "".join(z.read(n).decode("utf-8", errors="ignore") for n in z.namelist() if n.endswith(".xml"))
+    assert "RunInfo 不完整 (partial)" in blob and "已跳过" in blob
+    assert json.loads((out.with_name(out.name + ".manifest.json")).read_text(encoding="utf-8"))["partial"] is True
+    assert (out.with_name(out.name + ".records_skipped.txt")).read_text(encoding="utf-8").split() == ["1", "22"]
+
+
 def test_file_stats_export_syncs_and_clears_partial_sidecars(tmp_path, capsys):
     partial = tmp_path / "partial.tsv"
     partial.write_text(
