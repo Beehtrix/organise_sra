@@ -131,5 +131,36 @@ def test_fetch_state_dir_refreshes_output_sidecars(tmp_path, monkeypatch, capsys
     capsys.readouterr()
 
 
+def test_fetch_reimport_preserves_partial_sidecars(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    partial = tmp_path / "partial.csv"
+    partial.write_text(FIX.read_text(encoding="utf-8-sig"), encoding="utf-8")
+    (tmp_path / "partial.csv.manifest.json").write_text(json.dumps({
+        "partial": True,
+        "experiments": 1,
+        "problems": ["1 条记录 NCBI 无法返回, 已跳过 (见 partial.csv.records_skipped.txt)"],
+    }), encoding="utf-8")
+    (tmp_path / "partial.csv.records_skipped.txt").write_text("1\t22\n", encoding="utf-8")
+    published = tmp_path / "published.csv"
+    assert cli.main(["fetch", "--runinfo-file", str(partial), "--out", str(published), "--format", "csv"]) == 0
+    assert published.read_text(encoding="utf-8").splitlines()[1].startswith("SRR1")
+    assert (tmp_path / "published.csv.records_skipped.txt").read_text(encoding="utf-8").split() == ["1", "22"]
+    m = json.loads((tmp_path / "published.csv.manifest.json").read_text(encoding="utf-8"))
+    assert m["partial"] is True and "已跳过" in " ".join(m["problems"])
+    capsys.readouterr()
+
+
+def test_fetch_reimport_keeps_partial_marker_without_skip_sidecar(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    partial = tmp_path / "partial.csv"
+    partial.write_text(FIX.read_text(encoding="utf-8-sig"), encoding="utf-8")
+    (tmp_path / "partial.csv.manifest.json").write_text(json.dumps({"partial": True}), encoding="utf-8")
+    published = tmp_path / "published.csv"
+    assert cli.main(["fetch", "--runinfo-file", str(partial), "--out", str(published), "--format", "csv"]) == 0
+    m = json.loads((tmp_path / "published.csv.manifest.json").read_text(encoding="utf-8"))
+    assert m["partial"] is True and "partial" in " ".join(m["problems"])
+    capsys.readouterr()
+
+
 def r_header(p):
     return p.read_text(encoding="utf-8").splitlines()[0].split("\t")[0]

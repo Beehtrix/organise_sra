@@ -464,6 +464,47 @@ def test_efetch_history_recovers_record_local_http_and_read_errors():
         assert len(t.urls) < 20
 
 
+def test_efetch_history_keeps_remote_disconnected_fatal():
+    from http.client import RemoteDisconnected
+
+    from organise_sra.ncbi.eutils import EutilsError
+
+    header = RUNINFO.splitlines()[0]
+    r1 = RUNINFO.splitlines()[1]
+
+    def efetch_body(url):
+        q = parse_qs(urlparse(url).query)
+        start = int(q.get("retstart", ["0"])[0])
+        if start == 0:
+            return header + "\n" + r1 + "\n"
+        raise RemoteDisconnected("closed without response")
+
+    eu, t = fake_eutils([("efetch.fcgi", efetch_body)])
+    with pytest.raises(EutilsError, match="RemoteDisconnected"):
+        list(eu.efetch_history("sra", "W", "1", 2, rettype="runinfo", retmode="text", page=1))
+    assert eu.skipped == []
+    assert len(t.urls) == 1 + eu.retries
+
+
+def test_fill_missing_keeps_remote_disconnected_fatal():
+    from http.client import RemoteDisconnected
+
+    from organise_sra.catalog.runinfo import fill_missing
+    from organise_sra.ncbi.eutils import EutilsError
+    from organise_sra.ncbi.parse import parse_runinfo
+
+    header = RUNINFO.splitlines()[0]
+    rows = parse_runinfo(header + "\n" + RUNINFO.splitlines()[1] + "\n")
+
+    def esummary_body(url):
+        raise RemoteDisconnected("closed without response")
+
+    eu, t = fake_eutils([("esummary.fcgi", esummary_body)])
+    with pytest.raises(EutilsError, match="RemoteDisconnected"):
+        fill_missing(eu, ["11", "22"], rows)
+    assert eu.skipped == []
+
+
 def test_fill_missing_propagates_rate_limit_before_bisecting():
     from urllib.error import HTTPError
 

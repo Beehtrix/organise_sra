@@ -44,15 +44,16 @@ class EutilsTransportError(EutilsError):
 def _fatal_transport_exception(exc):
     """True when a transport failure is global, not possibly record-local.
 
-    HTTP 500 and truncated reads can be caused by one bad record in an EFetch
-    batch; let the caller bisect those and isolate the record. Service-wide
-    statuses such as 502/503/504 stay fatal so an outage cannot be recorded as
-    skipped records.
+    HTTP 500 and truncated reads (IncompleteRead) can be caused by one bad
+    record in an EFetch batch; let the caller bisect those and isolate the
+    record. Service-wide statuses such as 502/503/504 and no-response connection
+    failures such as RemoteDisconnected stay fatal so an outage cannot be
+    recorded as skipped records or a truncated catalog.
     """
     if isinstance(exc, urllib.error.HTTPError):
         return getattr(exc, "code", 0) != 500
     if isinstance(exc, http.client.HTTPException):
-        return False
+        return not isinstance(exc, http.client.IncompleteRead)
     return True
 
 

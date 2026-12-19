@@ -177,6 +177,33 @@ def log_changes(out, added, changed, removed, reason):
                         f"{reason if act == 'removed' else ''}\n")
 
 
+def _input_skip_metadata(path):
+    """Read partial/skip sidecars beside an imported RunInfo file."""
+    base = Path(path)
+    skipped_path = base.with_name(base.name + ".records_skipped.txt")
+    manifest_path = base.with_name(base.name + ".manifest.json")
+    entries = []
+    if skipped_path.is_file():
+        for line in skipped_path.read_text(encoding="utf-8", errors="replace").splitlines():
+            if not line.strip():
+                continue
+            pos, sep, uid = line.partition("\t")
+            if sep:
+                pos = pos.strip()
+                entries.append((int(pos) if pos.lstrip("-").isdigit() else pos, uid.strip()))
+            else:
+                entries.append(("", line.strip()))
+    partial = bool(entries)
+    if manifest_path.is_file():
+        try:
+            md = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            md = {}
+        if isinstance(md, dict) and md.get("partial"):
+            partial = True
+    return entries, partial
+
+
 def add_arguments(p):
     add_common(p)
     add_source_arguments(p)
@@ -200,6 +227,7 @@ def run(a, eutils=None, skipped_path=None):
     prev, refetched, removed, uids, t0 = None, None, [], None, time.time()
     all_uids = []
     skipped_records = []                            # [(retstart, SRA UID)] NCBI 无法返回而跳过的记录
+    input_partial = False                           # --runinfo-file 输入自带 partial/skip sidecar
     write_list(layout.at(out, "runs_not_found.txt"), [])      # 清掉上次 --runs 留下的清单
     try:
         if a.runinfo_file:
@@ -210,6 +238,7 @@ def run(a, eutils=None, skipped_path=None):
                 print(f"[01_runinfo] {a.runinfo_file} 不是 NCBI SraRunInfo 表 (0 行或缺列 {', '.join(lack)}); "
                       "请用网页 Send to → File → RunInfo 导出的 csv")
                 return 1
+            skipped_records, input_partial = _input_skip_metadata(a.runinfo_file)
         elif a.runs or a.run_identifiers or a.bioprojects:
             m["mode"] = "runs"
             ids = source.read_inputs(a)
@@ -345,8 +374,15 @@ def run(a, eutils=None, skipped_path=None):
             skipped_label = str(skipped_file.relative_to(out))
         except ValueError:
             skipped_label = str(skipped_file)
-        m["problems"].append(f"{len(skipped_records)} 条记录 NCBI 无法返回, 已跳过 (见 {skipped_label})")
+        if input_partial:
+            m["problems"].append(f"输入 RunInfo 不完整 (partial): {len(skipped_records)} 条记录已跳过 (见 {skipped_label})")
+        else:
+            m["problems"].append(f"{len(skipped_records)} 条记录 NCBI 无法返回, 已跳过 (见 {skipped_label})")
         m["partial"] = True
+    elif input_partial:
+        m["problems"].append(f"输入 RunInfo 标记为 partial (见 {Path(a.runinfo_file).name}.manifest.json)")
+        m["partial"] = True
+        skipped_file.unlink(missing_ok=True)
     else:
         skipped_file.unlink(missing_ok=True)
     m["problems"] = hard + m["problems"]
