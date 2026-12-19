@@ -224,6 +224,7 @@ def main(argv, eutils=None):
 def run(a, eutils=None, skipped_path=None):
     source.check(a, need=True)
     eu = eutils or Eutils(*identity(a))
+    skipped_start = len(eu.skipped)
     out = data_dir(a)
     m = {"taxon": name_of(a), "date": today(), "taxid": "", "term": "", "esearch_count": None,
          "not_found": 0, "problems": []}
@@ -334,7 +335,7 @@ def run(a, eutils=None, skipped_path=None):
                     # map history offsets with the older independent search.
                     uids, all_uids = [], []
             uid_at = {i: u for i, u in enumerate(all_uids)}
-            for db, retstart in eu.skipped:
+            for db, retstart in eu.skipped[skipped_start:]:
                 if db == "sra":
                     skipped_records.append((retstart, uid_at.get(retstart, "")))
             skipped_records += missing_skipped
