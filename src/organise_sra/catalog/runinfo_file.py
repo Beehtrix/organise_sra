@@ -102,6 +102,22 @@ def run(a, eutils=None):
         else:
             with open(out, "w", encoding="utf-8", newline="") as h:
                 _write_csv(src, h)
+        # Writing fetch output over a project's runinfo.tsv must synchronize the
+        # project state too, otherwise stats/readers would keep using the older
+        # inventory manifest instead of the fresh fetch provenance.
+        if out.name == "runinfo.tsv" and ((out.parent / "state").is_dir() or (out.parent / "lists").is_dir()):
+            project_manifest = out.parent / "state" / "manifest.json"
+            if manifest_src.exists():
+                project_manifest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(manifest_src, project_manifest)
+            else:
+                project_manifest.unlink(missing_ok=True)
+            project_skipped = out.parent / "lists" / "records_skipped.txt"
+            if partial and skipped_src is not None and skipped_src.exists():
+                project_skipped.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(skipped_src, project_skipped)
+            else:
+                project_skipped.unlink(missing_ok=True)
         if skipped_side is not None and skipped_side.exists():
             note = f"[fetch] skipped records: {skipped_side}"
             if manifest_side is not None and manifest_side.exists():

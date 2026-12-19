@@ -264,6 +264,51 @@ def test_inventory_overwrite_clears_stale_filename_sidecars(tmp_path, capsys):
     assert not (out.with_name(out.name + ".manifest.json")).exists()
 
 
+def test_fetch_over_inventory_runinfo_updates_project_provenance(tmp_path, monkeypatch, capsys):
+    from conftest import FIX, TAXON
+
+    import organise_sra.catalog.runinfo_file as runinfo_file
+
+    d = tmp_path / "Proj_sra"
+    d.mkdir()
+    assert cli.main(["inventory", "--only", "runinfo", "--name", TAXON,
+                     "--runinfo-file", str(FIX / "runinfo.csv"), "--outdir", str(d)]) == 0
+    capsys.readouterr()
+
+    def fake_run(ns, eutils=None, skipped_path=None):
+        st = Path(ns.outdir)
+        st.mkdir(parents=True, exist_ok=True)
+        (st / "runinfo.tsv").write_text(
+            "Run\tbases\tsize_MB\tLibraryStrategy\tLibrarySource\tPlatform\tBioSample\tTaxID\n"
+            "SRR1\t1000000000\t10\tWGS\tGENOMIC\tILLUMINA\tS1\t1\n", encoding="utf-8")
+        (st / "state").mkdir(exist_ok=True)
+        (st / "state" / "manifest.json").write_text(json.dumps({
+            "partial": True,
+            "problems": ["1 条记录 NCBI 无法返回, 已跳过 (见 runinfo.tsv.records_skipped.txt)"],
+        }), encoding="utf-8")
+        if skipped_path is not None:
+            Path(skipped_path).write_text("1\t22\n", encoding="utf-8")
+        else:
+            (st / "lists").mkdir(exist_ok=True)
+            (st / "lists" / "records_skipped.txt").write_text("1\t22\n", encoding="utf-8")
+        return 0
+
+    monkeypatch.setattr(runinfo_file.runinfo, "run", fake_run)
+    out_file = d / "runinfo.tsv"
+    assert runinfo_file.main(["--taxon", TAXON, "--taxid", "46593", "--out", str(out_file)]) == 0
+    capsys.readouterr()
+    project_manifest = json.loads((d / "state" / "manifest.json").read_text(encoding="utf-8"))
+    assert project_manifest["partial"] is True
+    assert (d / "lists" / "records_skipped.txt").read_text(encoding="utf-8").split() == ["1", "22"]
+
+    stats_out = tmp_path / "fresh-fetch-stats.xlsx"
+    assert cli.main(["stats", str(out_file), "--out", str(stats_out)]) == 0
+    captured = capsys.readouterr().out
+    assert "RunInfo 不完整 (partial)" in captured
+    assert json.loads(stats_out.with_name(stats_out.name + ".manifest.json").read_text(encoding="utf-8"))["partial"] is True
+    assert stats_out.with_name(stats_out.name + ".records_skipped.txt").read_text(encoding="utf-8").split() == ["1", "22"]
+
+
 def test_file_stats_export_syncs_and_clears_partial_sidecars(tmp_path, capsys):
     partial = tmp_path / "partial.tsv"
     partial.write_text(
