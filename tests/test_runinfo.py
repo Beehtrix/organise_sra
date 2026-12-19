@@ -492,3 +492,138 @@ def test_uid_repair_skipped_when_history_is_complete(project):
     m = manifest(project)
     assert m["ok"] is True and m["experiments"] == 2 and m["runs"] == 2
     assert not any("esummary" in u or "id=22" in u for u in t.urls)
+
+
+def test_efetch_history_propagates_transport_error_before_bisecting():
+    from urllib.error import URLError
+
+    from organise_sra.ncbi.eutils import EutilsError
+
+    header = RUNINFO.splitlines()[0]
+    r1 = RUNINFO.splitlines()[1]
+    r2 = RUNINFO.splitlines()[2]
+
+    def efetch_body(url):
+        q = parse_qs(urlparse(url).query)
+        if q.get("retstart", ["0"])[0] == "0":
+            return header + "\n" + r1 + "\n" + r2 + "\n"
+        raise URLError("Name or service not known")
+
+    eu, t = fake_eutils([("efetch.fcgi", efetch_body)])
+    with pytest.raises(EutilsError, match="URLError"):
+        list(eu.efetch_history("sra", "W", "1", 4, rettype="runinfo", retmode="text", page=2))
+    assert len(t.urls) == 1 + eu.retries
+    assert eu.skipped == []
+
+
+def test_fill_missing_propagates_transport_error_from_esummary():
+    from urllib.error import URLError
+
+    from organise_sra.catalog.runinfo import fill_missing
+    from organise_sra.ncbi.eutils import EutilsError
+    from organise_sra.ncbi.parse import parse_runinfo
+
+    header = RUNINFO.splitlines()[0]
+    rows = parse_runinfo(header + "\n" + RUNINFO.splitlines()[1] + "\n")
+
+    def esummary_body(url):
+        raise URLError("proxy unreachable")
+
+    eu, t = fake_eutils([("esummary.fcgi", esummary_body)])
+    with pytest.raises(EutilsError, match="URLError"):
+        fill_missing(eu, ["11", "22"], rows)
+    assert len([u for u in t.urls if "esummary" in u]) == eu.retries
+
+
+def test_fill_missing_propagates_transport_error_from_efetch():
+    from urllib.error import URLError
+
+    from organise_sra.catalog.runinfo import fill_missing
+    from organise_sra.ncbi.eutils import EutilsError
+    from organise_sra.ncbi.parse import parse_runinfo
+
+    header = RUNINFO.splitlines()[0]
+    rows = parse_runinfo(header + "\n" + RUNINFO.splitlines()[1] + "\n")
+    esum = json.dumps({"result": {"uids": ["11", "22"],
+                                  "11": {"uid": "11", "expxml": '<Experiment acc="SRX1"/>'},
+                                  "22": {"uid": "22", "expxml": '<Experiment acc="SRX2"/>'}}})
+
+    def efetch_body(url):
+        if "id=22" in url:
+            raise URLError("Name or service not known")
+        raise AssertionError(f"unexpected url {url}")
+
+    eu, t = fake_eutils([("esummary.fcgi", esum), ("efetch.fcgi", efetch_body)])
+    with pytest.raises(EutilsError, match="URLError"):
+        fill_missing(eu, ["11", "22"], rows)
+    assert len([u for u in t.urls if "id=22" in u]) == eu.retries
+
+
+def test_history_snapshot_uids_drive_missing_repair(project):
+    header = RUNINFO.splitlines()[0]
+    r1 = RUNINFO.splitlines()[1]
+    r33 = r1.replace("SRR1", "SRR3").replace("SRX1", "SRX3")
+    r22 = r1.replace("SRR1", "SRR2").replace("SRX1", "SRX2")
+
+    def esearch_body(url):
+        if "usehistory" in url:
+            return esearch_json(2)
+        return esearch_json(2, ["11", "22"])
+
+    def efetch_body(url):
+        q = parse_qs(urlparse(url).query)
+        if "id" in q:
+            if q["id"][0] == "33":
+                return header + "\n" + r33 + "\n"
+            if q["id"][0] == "22":
+                return header + "\n" + r22 + "\n"
+            raise AssertionError(f"unexpected id {q['id'][0]}")
+        return header + "\n" + r1 + "\n"          # valid history page omits second record
+
+    def esummary_body(url):
+        q = parse_qs(urlparse(url).query)
+        if "WebEnv" in q:
+            return json.dumps({"result": {"uids": ["11", "33"],
+                                          "11": {"uid": "11", "expxml": '<Experiment acc="SRX1"/>'},
+                                          "33": {"uid": "33", "expxml": '<Experiment acc="SRX3"/>'}}})
+        raise AssertionError(f"stale UID snapshot used: {url}")
+
+    rc, t = run01(["--name", TAXON, "--taxid", "46593"],
+                  [("esummary.fcgi", esummary_body), ("efetch.fcgi", efetch_body),
+                   ("esearch.fcgi", esearch_body)])
+    assert rc == 0
+    m = manifest(project)
+    assert m["ok"] is True and m["experiments"] == 2 and m["runs"] == 2
+    assert not m.get("partial")
+    assert any("id=33" in u for u in t.urls)
+    assert not any("id=22" in u for u in t.urls)
+    tsv = (project / "runinfo.tsv").read_text(encoding="utf-8")
+    assert "SRR1" in tsv and "SRR3" in tsv and "SRR2" not in tsv
+    assert (project / "state" / "sra_uids.txt").read_text(encoding="utf-8").split() == ["11", "33"]
+
+
+def test_runinfo_propagates_transport_outage_in_esummary(project):
+    from urllib.error import URLError
+
+    header = RUNINFO.splitlines()[0]
+    r1 = RUNINFO.splitlines()[1]
+
+    def esearch_body(url):
+        if "usehistory" in url:
+            return esearch_json(2)
+        return esearch_json(2, ["11", "22"])
+
+    def efetch_body(url):
+        if "id=" in url:
+            raise AssertionError("repair should not start after esummary outage")
+        return header + "\n" + r1 + "\n"
+
+    def esummary_body(url):
+        raise URLError("Name or service not known")
+
+    rc, t = run01(["--name", TAXON, "--taxid", "46593"],
+                  [("esummary.fcgi", esummary_body), ("efetch.fcgi", efetch_body),
+                   ("esearch.fcgi", esearch_body)])
+    assert rc == 1
+    assert len([u for u in t.urls if "esummary" in u]) == 5
+    assert not any("id=22" in u for u in t.urls)

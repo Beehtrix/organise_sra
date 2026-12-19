@@ -35,6 +35,10 @@ class EutilsError(RuntimeError):
     pass
 
 
+class EutilsTransportError(EutilsError):
+    """Network, proxy or HTTP failure after all retries; not a per-record error."""
+
+
 def _history_session_error(exc):
     """True for a rejected/expired NCBI history session, which no bisection can fix."""
     text = str(exc).lower()
@@ -50,7 +54,8 @@ def _rate_limit_error(exc):
 
 
 def _fatal_efetch_error(exc):
-    return _history_session_error(exc) or _rate_limit_error(exc)
+    return (isinstance(exc, EutilsTransportError) or _history_session_error(exc)
+            or _rate_limit_error(exc))
 
 
 def _json_file(f):
@@ -180,7 +185,7 @@ class Eutils:
         query = urllib.parse.urlencode(p)
         # 长检索式 (如 200 个 accession OR) 用 POST, 否则 HTTP 414
         url, data = (BASE + endpoint, query.encode()) if len(query) > 1500 else (BASE + endpoint + "?" + query, None)
-        last = None
+        last, last_transport = None, False
         for i in range(retries):
             self._wait()
             start = time.monotonic()
@@ -196,15 +201,16 @@ class Eutils:
                 runlog.request("NCBI", endpoint, p, len(body), err, i + 1)
                 if err is None:
                     return body
-                last = err
+                last, last_transport = err, False
             except Exception as e:  # network / HTTP status
                 debug.trace_exception(f"NCBI {endpoint} attempt={i + 1} elapsed={time.monotonic() - start:.3f}s")
-                last = f"{type(e).__name__}: {e}"
+                last, last_transport = f"{type(e).__name__}: {e}", True
                 runlog.request("NCBI", endpoint, p, None, last, i + 1)
             if i < retries - 1:
                 debug.trace(f"NCBI {endpoint} retry delay={2 ** i}s")
                 self.sleep(2 ** i)
-        raise EutilsError(f"{endpoint} 失败 {retries} 次: {last}")
+        cls = EutilsTransportError if last_transport else EutilsError
+        raise cls(f"{endpoint} 失败 {retries} 次: {last}")
 
     def ena_text(self, url, what, tries=3):
         """GET 一个 ENA portal 网址, 返回文本; 失败重试 tries 次后抛 EutilsError. what 只用于日志与报错."""
@@ -260,6 +266,32 @@ class Eutils:
                 if i >= 0:
                     out[u] = x[i + 17:x.find('"', i + 17)]
         return out
+
+    def sra_history_experiments(self, webenv, query_key, count, batch=200):
+        """Same WebEnv/query_key snapshot -> (ordered UIDs, {UID: Experiment}).
+
+        ESummary follows the history snapshot instead of a later independent UID search.
+        """
+        if count <= 0:
+            return [], {}
+        def one(start):
+            n = min(batch, count - start)
+            body = self.get("esummary.fcgi", {"db": "sra", "WebEnv": webenv, "query_key": query_key,
+                                             "retstart": start, "retmax": n, "retmode": "json"}, expect="json")
+            res = json.loads(body).get("result", {})
+            uids = [str(u) for u in res.get("uids", [])]
+            exp = {}
+            for u in uids:
+                x = res.get(u, {}).get("expxml", "")
+                i = x.find('<Experiment acc="')
+                if i >= 0:
+                    exp[u] = x[i + 17:x.find('"', i + 17)]
+            return uids, exp
+        uids, exp = [], {}
+        for page_uids, page_exp in self.map_parallel(one, range(0, count, batch)):
+            uids.extend(page_uids)
+            exp.update(page_exp)
+        return uids, exp
 
     def _split_efetch(self, db, webenv, query_key, start, end, rettype, retmode, expect):
         """取 [start, end): 仍失败则二分 (每段 2 次重试), 单条失败记入 skipped."""

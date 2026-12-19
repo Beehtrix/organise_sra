@@ -49,13 +49,21 @@ def fetch(eu, term, r=None):
     return r["count"], rows
 
 
-def fill_missing(eu, uids, rows):
+def fill_missing(eu, uids, rows, history=None, snapshot=None):
     """esummary 列出全部 UID 的 Experiment, 与已取到的行对比; 缺的按 UID 重取 (失败批二分).
+    history: 若是同一次检索的 {"webenv", "query_key", "count"}, UID 与 Experiment
+    都取自该 history 快照, 不用独立 UID 检索的旧列表.
+    snapshot: 可选 dict; 使用 history 时写入其 UID 列表供调用方更新状态.
     -> (rows + 补取的行, [(retstart, uid)], 已恢复的 UID 集合): 重试后仍取不到的 UID."""
-    if not uids:
+    if not uids and not history:
         return rows, [], set()
     try:
-        exp = eu.sra_experiments(uids)
+        if history:
+            uids, exp = eu.sra_history_experiments(history["webenv"], history["query_key"], history["count"])
+            if snapshot is not None:
+                snapshot["uids"] = list(uids)
+        else:
+            exp = eu.sra_experiments(uids)
     except EutilsError as exc:
         if _fatal_efetch_error(exc):
             raise
@@ -275,22 +283,32 @@ def run(a, eutils=None):
             if len(uids) != n:                              # UID 列表与 history 不同步 (中途有新提交): 下次全量
                 uids = []
                 all_uids = []                               # 失效快照不能用于补取或范围差集
+            have_experiments = {r.get("Experiment") for r in rows if r.get("Experiment")}
+            history = {"webenv": r["webenv"], "query_key": r["query_key"], "count": n} \
+                if r.get("webenv") and r.get("query_key") else None
+            recovered = set()
+            missing_skipped = []
+            if all_uids and len(have_experiments) < n:
+                snapshot = {}
+                rows, missing_skipped, recovered = fill_missing(eu, all_uids, rows, history=history, snapshot=snapshot)
+                if snapshot.get("uids") is not None:
+                    uids = list(snapshot["uids"])
+                    all_uids = list(uids)
+                    if len(uids) != n:
+                        uids, all_uids = [], []
             uid_at = {i: u for i, u in enumerate(all_uids)}
             for db, retstart in eu.skipped:
                 if db == "sra":
                     skipped_records.append((retstart, uid_at.get(retstart, "")))
-            have_experiments = {r.get("Experiment") for r in rows if r.get("Experiment")}
-            if all_uids and len(have_experiments) < n:
-                rows, missing_skipped, recovered = fill_missing(eu, all_uids, rows)
-                skipped_records = [entry for entry in skipped_records if entry[1] not in recovered]
-                skipped_records += missing_skipped
-                seen_skipped, deduped = set(), []
-                for entry in skipped_records:
-                    key = entry[1] or f"@{entry[0]}"
-                    if key not in seen_skipped:
-                        seen_skipped.add(key)
-                        deduped.append(entry)
-                skipped_records = deduped
+            skipped_records += missing_skipped
+            skipped_records = [entry for entry in skipped_records if entry[1] not in recovered]
+            seen_skipped, deduped = set(), []
+            for entry in skipped_records:
+                key = entry[1] or f"@{entry[0]}"
+                if key not in seen_skipped:
+                    seen_skipped.add(key)
+                    deduped.append(entry)
+            skipped_records = deduped
     except EutilsError as e:
         print(f"[01_runinfo] 失败: {e}")
         return 1
