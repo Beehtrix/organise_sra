@@ -286,6 +286,44 @@ def test_efetch_history_raises_when_every_record_fails():
     assert t.urls and eu.skipped == []
 
 
+def test_efetch_history_does_not_bisect_history_session_errors():
+    from organise_sra.ncbi.eutils import EutilsError
+    bad = "<eFetchResult><ERROR>Unable to obtain query #1</ERROR></eFetchResult>"
+    eu, t = fake_eutils([("efetch.fcgi", bad)])
+    with pytest.raises(EutilsError, match="Unable to obtain query"):
+        list(eu.efetch_history("sra", "W", "1", 500, rettype="runinfo", retmode="text", page=500))
+    assert len(t.urls) == eu.retries and eu.skipped == []
+
+
+def test_stale_uid_snapshot_is_not_used_for_missing_recovery(project):
+    header = RUNINFO.splitlines()[0]
+    r1 = RUNINFO.splitlines()[1]
+    r2 = RUNINFO.splitlines()[2].replace("SRR2,2024-01-01,10,1000000000,400,SRX1", "SRR3,2025-01-01,10,5000000000,2000,SRX2")
+
+    def esearch_body(url):
+        if "usehistory" in url:
+            return esearch_json(1)
+        return esearch_json(2, ["11", "22"])
+
+    def efetch_body(url):
+        if "id=" in url:
+            return header + "\n" + r2 + "\n"
+        return header + "\n" + r1 + "\n"
+
+    esum = json.dumps({"result": {"uids": ["11", "22"],
+                                  "11": {"uid": "11", "expxml": '<Experiment acc="SRX1"/>'},
+                                  "22": {"uid": "22", "expxml": '<Experiment acc="SRX2"/>'}}})
+    rc, t = run01(["--name", TAXON, "--taxid", "46593"],
+                  [("esummary.fcgi", esum), ("efetch.fcgi", efetch_body),
+                   ("esearch.fcgi", esearch_body)])
+    assert rc == 0
+    m = manifest(project)
+    assert m["ok"] is True and m["experiments"] == 1 and m["esearch_count"] == 1
+    assert "SRR1" in (project / "runinfo.tsv").read_text(encoding="utf-8")
+    assert "SRR3" not in (project / "runinfo.tsv").read_text(encoding="utf-8")
+    assert not any("esummary" in u or "id=22" in u for u in t.urls)
+
+
 def _partial_run_rules():
     header = RUNINFO.splitlines()[0]
     r1 = RUNINFO.splitlines()[1]

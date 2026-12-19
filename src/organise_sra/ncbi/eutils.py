@@ -35,6 +35,13 @@ class EutilsError(RuntimeError):
     pass
 
 
+def _history_session_error(exc):
+    """True for a rejected/expired NCBI history session, which no bisection can fix."""
+    text = str(exc).lower()
+    return ("unable to obtain query" in text or "invalid webenv" in text
+            or "webenv parameter" in text)
+
+
 def _json_file(f):
     try:
         data = json.loads(Path(f).read_text(encoding="utf-8")) if Path(f).is_file() else {}
@@ -95,6 +102,8 @@ def _error_in(body, expect=None):
         except ValueError:
             return "empty or invalid JSON"
     if expect == "runinfo":
+        if "<ERROR>" in s[:3000]:
+            return s[s.find("<ERROR>"):][:200]
         rows = [r for r in csv.reader(io.StringIO(s.lstrip("\ufeff"))) if r]
         if not rows or rows[0][0] != "Run":
             return "empty or invalid RunInfo page"
@@ -248,7 +257,9 @@ class Eutils:
                   "retstart": start, "retmax": length, "rettype": rettype, "retmode": retmode}
         try:
             return [self.get("efetch.fcgi", params, expect=expect, retries=2)]
-        except EutilsError:
+        except EutilsError as exc:
+            if _history_session_error(exc):
+                raise
             if length <= 1:
                 self.skipped.append((db, start))
                 return []
@@ -267,7 +278,9 @@ class Eutils:
                       "retstart": start, "retmax": page, "rettype": rettype, "retmode": retmode}
             try:
                 return [self.get("efetch.fcgi", params, expect=expect, retries=self.retries)]
-            except EutilsError:
+            except EutilsError as exc:
+                if _history_session_error(exc):
+                    raise
                 end = min(start + page, count)
                 if end - start <= 1:
                     if start < count:

@@ -259,6 +259,7 @@ def run(a, eutils=None):
             all_uids = list(uids)
             if len(uids) != n:                              # UID 列表与 history 不同步 (中途有新提交): 下次全量
                 uids = []
+                all_uids = []                               # 失效快照不能用于补取或范围差集
             uid_at = {i: u for i, u in enumerate(all_uids)}
             for db, retstart in eu.skipped:
                 if db == "sra":
