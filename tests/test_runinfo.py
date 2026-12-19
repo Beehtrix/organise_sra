@@ -373,3 +373,47 @@ def test_partial_snapshot_is_not_reused_incrementally(project):
     assert rc2 == 0
     m = manifest(project)
     assert m["ok"] is True and m["incremental"] is False and m["partial"] is True
+
+
+def test_recovery_retries_uids_omitted_by_a_successful_batch(project):
+    header = RUNINFO.splitlines()[0]
+    r1 = RUNINFO.splitlines()[1]
+    r2 = RUNINFO.splitlines()[2].replace("SRX1", "SRX2")
+    r3 = RUNINFO.splitlines()[1].replace("SRR1", "SRR3").replace("SRX1", "SRX3")
+
+    def esearch_body(url):
+        if "usehistory" in url:
+            return esearch_json(3)
+        return esearch_json(3, ["11", "22", "33"])
+
+    def efetch_body(url):
+        q = parse_qs(urlparse(url).query)
+        if "id" in q:
+            ids = q["id"][0]
+            if ids == "22,33":
+                return header + "\n" + r2 + "\n"      # valid response that omits 33
+            if ids == "22":
+                return header + "\n" + r2 + "\n"
+            if ids == "33":
+                return header + "\n" + r3 + "\n"
+            return ""
+        if q.get("retmax", [""])[0] == "1":
+            start = q.get("retstart", ["0"])[0]
+            return (header + "\n" + r1 + "\n") if start == "0" else ""
+        return ""
+
+    esum = json.dumps({"result": {"uids": ["11", "22", "33"],
+                                  "11": {"uid": "11", "expxml": '<Experiment acc="SRX1"/>'},
+                                  "22": {"uid": "22", "expxml": '<Experiment acc="SRX2"/>'},
+                                  "33": {"uid": "33", "expxml": '<Experiment acc="SRX3"/>'}}})
+    rc, t = run01(["--name", TAXON, "--taxid", "46593"],
+                  [("esummary.fcgi", esum), ("efetch.fcgi", efetch_body),
+                   ("esearch.fcgi", esearch_body)])
+    assert rc == 0
+    m = manifest(project)
+    assert m["ok"] is True and m["experiments"] == 3 and m["runs"] == 3
+    assert not m.get("partial")
+    assert not (project / "lists" / "records_skipped.txt").exists()
+    assert any("id=33" in u for u in t.urls)
+    tsv = (project / "runinfo.tsv").read_text(encoding="utf-8")
+    assert all(run in tsv for run in ("SRR1", "SRR2", "SRR3"))

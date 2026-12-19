@@ -67,13 +67,24 @@ def fill_missing(eu, uids, rows):
 
     def fetch_batch(batch, retries):
         try:
-            return parse_runinfo(eu.efetch_ids("sra", batch, rettype="runinfo", retmode="text", retries=retries))
+            got = parse_runinfo(eu.efetch_ids("sra", batch, rettype="runinfo", retmode="text", retries=retries))
         except EutilsError:
             if len(batch) <= 1:
                 skipped.append(batch[0])
                 return []
             mid = len(batch) // 2
             return fetch_batch(batch[:mid], 2) + fetch_batch(batch[mid:], 2)
+        found = {r.get("Experiment") for r in got if r.get("Experiment")}
+        omitted = [u for u in batch if exp.get(u) and exp[u] not in found]
+        if not omitted:
+            return got
+        if len(omitted) == len(batch):
+            if len(batch) <= 1:
+                skipped.append(batch[0])
+                return got
+            mid = len(batch) // 2
+            return fetch_batch(batch[:mid], 2) + fetch_batch(batch[mid:], 2)
+        return got + fetch_batch(omitted, 2)
 
     extra = []
     for i in range(0, len(missing), UID_BATCH):
