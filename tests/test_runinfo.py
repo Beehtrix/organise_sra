@@ -417,3 +417,78 @@ def test_recovery_retries_uids_omitted_by_a_successful_batch(project):
     assert any("id=33" in u for u in t.urls)
     tsv = (project / "runinfo.tsv").read_text(encoding="utf-8")
     assert all(run in tsv for run in ("SRR1", "SRR2", "SRR3"))
+
+
+def test_efetch_history_propagates_rate_limit_before_bisecting():
+    from urllib.error import HTTPError
+
+    from organise_sra.ncbi.eutils import EutilsError
+
+    header = RUNINFO.splitlines()[0]
+    r1 = RUNINFO.splitlines()[1]
+    r2 = RUNINFO.splitlines()[2]
+
+    def efetch_body(url):
+        q = parse_qs(urlparse(url).query)
+        if q.get("retstart", ["0"])[0] == "0":
+            return header + "\n" + r1 + "\n" + r2 + "\n"
+        raise HTTPError(url, 429, "Too Many Requests", {}, None)
+
+    eu, t = fake_eutils([("efetch.fcgi", efetch_body)])
+    with pytest.raises(EutilsError, match="429"):
+        list(eu.efetch_history("sra", "W", "1", 4, rettype="runinfo", retmode="text", page=2))
+    assert len(t.urls) == 1 + eu.retries
+    assert eu.skipped == []
+
+
+def test_fill_missing_propagates_rate_limit_before_bisecting():
+    from urllib.error import HTTPError
+
+    from organise_sra.catalog.runinfo import fill_missing
+    from organise_sra.ncbi.eutils import EutilsError
+    from organise_sra.ncbi.parse import parse_runinfo
+
+    header = RUNINFO.splitlines()[0]
+    rows = parse_runinfo(header + "\n" + RUNINFO.splitlines()[1] + "\n")
+    esum = json.dumps({"result": {"uids": ["11", "22"],
+                                  "11": {"uid": "11", "expxml": '<Experiment acc="SRX1"/>'},
+                                  "22": {"uid": "22", "expxml": '<Experiment acc="SRX2"/>'}}})
+
+    def efetch_body(url):
+        if "id=22" in url:
+            raise HTTPError(url, 429, "Too Many Requests", {}, None)
+        raise AssertionError(f"unexpected url {url}")
+
+    eu, t = fake_eutils([("esummary.fcgi", esum), ("efetch.fcgi", efetch_body)])
+    with pytest.raises(EutilsError, match="429"):
+        fill_missing(eu, ["11", "22"], rows)
+    assert len([u for u in t.urls if "id=22" in u]) == eu.retries
+
+
+def test_uid_repair_skipped_when_history_is_complete(project):
+    header = RUNINFO.splitlines()[0]
+    r1 = RUNINFO.splitlines()[1]
+    r2 = RUNINFO.splitlines()[2].replace("SRX1", "SRX3")
+    r3 = RUNINFO.splitlines()[1].replace("SRR1", "SRR3").replace("SRX1", "SRX2")
+
+    def esearch_body(url):
+        if "usehistory" in url:
+            return esearch_json(2)
+        return esearch_json(2, ["11", "22"])
+
+    def efetch_body(url):
+        q = parse_qs(urlparse(url).query)
+        if "id" in q:
+            return header + "\n" + r3 + "\n"
+        return header + "\n" + r1 + "\n" + r2 + "\n"
+
+    esum = json.dumps({"result": {"uids": ["11", "22"],
+                                  "11": {"uid": "11", "expxml": '<Experiment acc="SRX1"/>'},
+                                  "22": {"uid": "22", "expxml": '<Experiment acc="SRX2"/>'}}})
+    rc, t = run01(["--name", TAXON, "--taxid", "46593"],
+                  [("esummary.fcgi", esum), ("efetch.fcgi", efetch_body),
+                   ("esearch.fcgi", esearch_body)])
+    assert rc == 0
+    m = manifest(project)
+    assert m["ok"] is True and m["experiments"] == 2 and m["runs"] == 2
+    assert not any("esummary" in u or "id=22" in u for u in t.urls)

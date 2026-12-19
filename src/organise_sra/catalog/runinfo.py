@@ -27,7 +27,7 @@ from ..core.args import parse_strict
 from ..core.io.tsv import columns, read_tsv, write_list, write_tsv
 from ..core.paths import add_common, data_dir, name_of, summary, today
 from ..core.progress import query_progress
-from ..ncbi.eutils import Eutils, EutilsError, resolve_taxid
+from ..ncbi.eutils import Eutils, EutilsError, _fatal_efetch_error, resolve_taxid
 from ..ncbi.options import identity
 from ..ncbi.parse import parse_runinfo
 from . import source
@@ -56,7 +56,9 @@ def fill_missing(eu, uids, rows):
         return rows, [], set()
     try:
         exp = eu.sra_experiments(uids)
-    except EutilsError:
+    except EutilsError as exc:
+        if _fatal_efetch_error(exc):
+            raise
         return rows, [], set()
     have = {r.get("Experiment") for r in rows if r.get("Experiment")}
     missing = [u for u in uids if exp.get(u) and exp[u] not in have]
@@ -68,7 +70,9 @@ def fill_missing(eu, uids, rows):
     def fetch_batch(batch, retries):
         try:
             got = parse_runinfo(eu.efetch_ids("sra", batch, rettype="runinfo", retmode="text", retries=retries))
-        except EutilsError:
+        except EutilsError as exc:
+            if _fatal_efetch_error(exc):
+                raise
             if len(batch) <= 1:
                 skipped.append(batch[0])
                 return []
@@ -275,7 +279,8 @@ def run(a, eutils=None):
             for db, retstart in eu.skipped:
                 if db == "sra":
                     skipped_records.append((retstart, uid_at.get(retstart, "")))
-            if all_uids:
+            have_experiments = {r.get("Experiment") for r in rows if r.get("Experiment")}
+            if all_uids and len(have_experiments) < n:
                 rows, missing_skipped, recovered = fill_missing(eu, all_uids, rows)
                 skipped_records = [entry for entry in skipped_records if entry[1] not in recovered]
                 skipped_records += missing_skipped

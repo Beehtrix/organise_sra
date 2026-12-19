@@ -42,6 +42,17 @@ def _history_session_error(exc):
             or "webenv parameter" in text)
 
 
+def _rate_limit_error(exc):
+    """True for an NCBI quota/rate-limit rejection; bisection would turn it into skipped records."""
+    text = str(exc).lower()
+    return ("http error 429" in text or "429 client error" in text
+            or "too many requests" in text or "rate limit" in text or "rate-limit" in text)
+
+
+def _fatal_efetch_error(exc):
+    return _history_session_error(exc) or _rate_limit_error(exc)
+
+
 def _json_file(f):
     try:
         data = json.loads(Path(f).read_text(encoding="utf-8")) if Path(f).is_file() else {}
@@ -258,7 +269,7 @@ class Eutils:
         try:
             return [self.get("efetch.fcgi", params, expect=expect, retries=2)]
         except EutilsError as exc:
-            if _history_session_error(exc):
+            if _fatal_efetch_error(exc):
                 raise
             if length <= 1:
                 self.skipped.append((db, start))
@@ -279,7 +290,7 @@ class Eutils:
             try:
                 return [self.get("efetch.fcgi", params, expect=expect, retries=self.retries)]
             except EutilsError as exc:
-                if _history_session_error(exc):
+                if _fatal_efetch_error(exc):
                     raise
                 end = min(start + page, count)
                 if end - start <= 1:
