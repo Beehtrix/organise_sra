@@ -251,19 +251,15 @@ def _fetch_runinfo(a, eutils):
             if dst.name == "runinfo.tsv" and ((dst.parent / "state").is_dir() or (dst.parent / "lists").is_dir()):
                 project_manifest = dst.parent / "state" / "manifest.json"
                 project_skipped = dst.parent / "lists" / "records_skipped.txt"
-                if meta.get("partial"):
-                    if "_manifest_bytes" in meta:
-                        project_manifest.parent.mkdir(parents=True, exist_ok=True)
-                        project_manifest.write_bytes(meta["_manifest_bytes"])
-                    else:
-                        project_manifest.unlink(missing_ok=True)
-                    if "_skipped_bytes" in meta:
-                        project_skipped.parent.mkdir(parents=True, exist_ok=True)
-                        project_skipped.write_bytes(meta["_skipped_bytes"])
-                    else:
-                        project_skipped.unlink(missing_ok=True)
+                if "_manifest_bytes" in meta:
+                    project_manifest.parent.mkdir(parents=True, exist_ok=True)
+                    project_manifest.write_bytes(meta["_manifest_bytes"])
                 else:
                     project_manifest.unlink(missing_ok=True)
+                if meta.get("partial") and "_skipped_bytes" in meta:
+                    project_skipped.parent.mkdir(parents=True, exist_ok=True)
+                    project_skipped.write_bytes(meta["_skipped_bytes"])
+                else:
                     project_skipped.unlink(missing_ok=True)
         cols, rows = read_tsv(src)
         return cols, rows, meta

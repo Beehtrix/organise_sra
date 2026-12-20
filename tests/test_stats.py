@@ -309,6 +309,38 @@ def test_fetch_over_inventory_runinfo_updates_project_provenance(tmp_path, monke
     assert stats_out.with_name(stats_out.name + ".records_skipped.txt").read_text(encoding="utf-8").split() == ["1", "22"]
 
 
+def test_stats_keep_writes_complete_project_manifest_and_clears_skipped(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    d = tmp_path / "Proj_sra"
+    d.mkdir()
+    (d / "runinfo.tsv").write_text(
+        "Run\tbases\tsize_MB\tLibraryStrategy\tLibrarySource\tLibrarySelection\tPlatform\tBioSample\tTaxID\n"
+        "SRR1\t1000000000\t10\tWGS\tGENOMIC\tRANDOM\tILLUMINA\tS1\t1\n", encoding="utf-8")
+    (d / "state").mkdir()
+    (d / "lists").mkdir()
+    (d / "state" / "manifest.json").write_text(json.dumps({"partial": True}), encoding="utf-8")
+    (d / "lists" / "records_skipped.txt").write_text("1\t22\n", encoding="utf-8")
+    complete = {"partial": False, "ok": True, "scope": "all", "key": "scope=all|txid46593", "incremental": False}
+
+    def fake_run(ns, eutils=None):
+        out = Path(ns.outdir)
+        (out / "runinfo.tsv").write_text(
+            "Run\tbases\tsize_MB\tLibraryStrategy\tLibrarySource\tLibrarySelection\tPlatform\tBioSample\tTaxID\n"
+            "SRR1\t1000000000\t10\tWGS\tGENOMIC\tRANDOM\tILLUMINA\tS1\t1\n", encoding="utf-8")
+        (out / "state").mkdir()
+        (out / "state" / "manifest.json").write_text(json.dumps(complete), encoding="utf-8")
+        return 0
+
+    monkeypatch.setattr(stats.runinfo, "run", fake_run)
+    monkeypatch.setattr("organise_sra.core.network.require_route", lambda **k: None)
+    assert cli.main(["stats", "Polynoidae", "--no-log", "--keep", str(d / "runinfo.tsv")]) == 0
+    capsys.readouterr()
+    assert json.loads((d / "state" / "manifest.json").read_text(encoding="utf-8")) == complete
+    assert not (d / "lists" / "records_skipped.txt").exists()
+    assert not (d / "runinfo.tsv.manifest.json").exists()
+    assert not (d / "runinfo.tsv.records_skipped.txt").exists()
+
+
 def test_file_stats_export_syncs_and_clears_partial_sidecars(tmp_path, capsys):
     partial = tmp_path / "partial.tsv"
     partial.write_text(
