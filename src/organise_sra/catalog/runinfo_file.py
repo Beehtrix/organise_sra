@@ -15,7 +15,7 @@ from pathlib import Path
 from ..core.args import parse_strict
 from ..core.io.tsv import read_tsv
 from ..core.paths import add_name, add_ncbi, name_of
-from . import runinfo
+from . import runinfo, runinfo_meta
 from .source import add_file_argument, add_list_arguments, add_taxon_arguments
 
 USAGE = "organise-sra fetch (--taxon 类群 | --runinfo-file 文件 | --runs 清单 | -r 号 | -p 项目) [--out 结果文件] [选项]"
@@ -107,6 +107,9 @@ def run(a, eutils=None):
         # inventory manifest instead of the fresh fetch provenance.
         if out.name == "runinfo.tsv" and ((out.parent / "state").is_dir() or (out.parent / "lists").is_dir()):
             project_manifest = out.parent / "state" / "manifest.json"
+            had_inventory = project_manifest.exists() or (out.parent / "annotate.tsv").exists()
+            if had_inventory:
+                runinfo_meta.mark_saved_runs_changed(out.parent, out)
             if manifest_src.exists():
                 project_manifest.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(manifest_src, project_manifest)

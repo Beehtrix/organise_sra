@@ -341,6 +341,37 @@ def test_stats_keep_writes_complete_project_manifest_and_clears_skipped(tmp_path
     assert not (d / "runinfo.tsv.records_skipped.txt").exists()
 
 
+def test_stats_keep_existing_project_invalidates_annotations(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    d = tmp_path / "Proj_sra"
+    d.mkdir()
+    (d / "runinfo.tsv").write_text("Run\nSRR1\n", encoding="utf-8")
+    (d / "annotate.tsv").write_text("Run\nSRR1\n", encoding="utf-8")
+    (d / "state").mkdir()
+    (d / "lists").mkdir()
+    (d / "state" / "manifest.json").write_text(json.dumps({"date": "2026-12-01", "incremental": True}), encoding="utf-8")
+    (d / "state" / "runs_changed.txt").write_text("SRR9\n", encoding="utf-8")
+    complete = {"partial": False, "date": "2026-12-24", "incremental": True, "key": "scope=all|txid46593"}
+
+    def fake_run(ns, eutils=None):
+        out = Path(ns.outdir)
+        (out / "runinfo.tsv").write_text(
+            "Run\tbases\tsize_MB\tLibraryStrategy\tLibrarySource\tLibrarySelection\tPlatform\tBioSample\tTaxID\n"
+            "SRR1\t1000000000\t10\tWGS\tGENOMIC\tRANDOM\tILLUMINA\tS1\t1\n"
+            "SRR2\t1000000000\t10\tWGS\tGENOMIC\tRANDOM\tILLUMINA\tS2\t1\n", encoding="utf-8")
+        (out / "state").mkdir()
+        (out / "state" / "manifest.json").write_text(json.dumps(complete), encoding="utf-8")
+        return 0
+
+    monkeypatch.setattr(stats.runinfo, "run", fake_run)
+    monkeypatch.setattr("organise_sra.core.network.require_route", lambda **k: None)
+    assert cli.main(["stats", "Polynoidae", "--no-log", "--keep", str(d / "runinfo.tsv")]) == 0
+    capsys.readouterr()
+    assert json.loads((d / "state" / "manifest.json").read_text(encoding="utf-8")) == complete
+    changed = (d / "state" / "runs_changed.txt").read_text(encoding="utf-8").split()
+    assert changed == ["SRR9", "SRR1", "SRR2"]
+
+
 def test_file_stats_export_syncs_and_clears_partial_sidecars(tmp_path, capsys):
     partial = tmp_path / "partial.tsv"
     partial.write_text(

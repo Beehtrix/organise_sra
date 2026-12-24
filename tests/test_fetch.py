@@ -164,3 +164,31 @@ def test_fetch_reimport_keeps_partial_marker_without_skip_sidecar(tmp_path, monk
 
 def r_header(p):
     return p.read_text(encoding="utf-8").splitlines()[0].split("\t")[0]
+
+
+def test_fetch_over_project_runinfo_invalidates_annotations(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    d = tmp_path / "Proj_sra"
+    d.mkdir()
+    (d / "runinfo.tsv").write_text("Run\nSRR1\n", encoding="utf-8")
+    (d / "annotate.tsv").write_text("Run\nSRR1\n", encoding="utf-8")
+    (d / "state").mkdir()
+    (d / "state" / "manifest.json").write_text(json.dumps({"date": "2026-12-01", "incremental": True}), encoding="utf-8")
+    (d / "state" / "runs_changed.txt").write_text("SRR9\n", encoding="utf-8")
+    complete = {"partial": False, "date": "2026-12-24", "incremental": True}
+
+    def fake_run(ns, eutils=None, skipped_path=None):
+        st = Path(ns.outdir)
+        st.mkdir(parents=True, exist_ok=True)
+        (st / "runinfo.tsv").write_text("Run\nSRR1\nSRR2\n", encoding="utf-8")
+        (st / "state").mkdir(exist_ok=True)
+        (st / "state" / "manifest.json").write_text(json.dumps(complete), encoding="utf-8")
+        return 0
+
+    monkeypatch.setattr(runinfo_file.runinfo, "run", fake_run)
+    assert runinfo_file.main(["--taxon", "Polynoidae", "--taxid", "46593",
+                              "--out", str(d / "runinfo.tsv"), "--state-dir", "cache"]) == 0
+    capsys.readouterr()
+    assert json.loads((d / "state" / "manifest.json").read_text(encoding="utf-8")) == complete
+    changed = (d / "state" / "runs_changed.txt").read_text(encoding="utf-8").split()
+    assert changed == ["SRR9", "SRR1", "SRR2"]

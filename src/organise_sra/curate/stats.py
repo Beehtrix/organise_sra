@@ -20,7 +20,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from ..catalog import runinfo, source
+from ..catalog import runinfo, runinfo_meta, source
 from ..catalog.classify import (
     COARSE_ORDER,
     DIST_ORDER,
@@ -135,83 +135,6 @@ def _read_rows(path):
     return read_tsv(path)
 
 
-def _saved_run_meta(path):
-    """读取保存的 RunInfo 或项目 table.tsv 旁边的 manifest / 跳过清单, 让 stats 的文件路径也保留 partial 信息."""
-    meta = {"partial": False, "skipped": 0, "problems": [], "skipped_report": None, "manifest": None}
-    manifest_path = path.with_name(path.name + ".manifest.json")
-    skipped_path = path.with_name(path.name + ".records_skipped.txt")
-    if path.name in ("table.tsv", "runinfo.tsv"):
-        project_manifest = path.parent / "state" / "manifest.json"
-        project_skipped = path.parent / "lists" / "records_skipped.txt"
-        if project_manifest.is_file():
-            # A project directory's state is authoritative; ignore stale filename
-            # sidecars left by a partial fetch saved over runinfo.tsv/table.tsv.
-            manifest_path = project_manifest
-            skipped_path = project_skipped
-    if manifest_path.is_file():
-        meta["_manifest_source"] = str(manifest_path)
-        meta["manifest"] = str(manifest_path)
-        try:
-            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            manifest = {}
-        meta["partial"] = bool(manifest.get("partial"))
-        meta["problems"] = list(manifest.get("problems") or [])
-    if skipped_path.is_file():
-        meta["_skipped_source"] = str(skipped_path)
-        meta["skipped_report"] = str(skipped_path)
-        try:
-            meta["skipped"] = sum(1 for x in skipped_path.read_text(encoding="utf-8").splitlines() if x.strip())
-        except OSError:
-            meta["skipped"] = 0
-        meta["partial"] = True
-    return meta
-
-
-def _sidecar_bytes(meta, key):
-    if key in meta:
-        return meta[key]
-    source = meta.get("_manifest_source" if key == "_manifest_bytes" else "_skipped_source")
-    if source:
-        try:
-            return Path(source).read_bytes()
-        except OSError:
-            return None
-    return None
-
-
-def _sync_sidecars(base_path, meta):
-    """在输出文件旁同步或清理 manifest / 跳过清单, 让数据文件导出也保留 provenance."""
-    base_path = Path(base_path)
-    side_skip = base_path.with_name(base_path.name + ".records_skipped.txt")
-    side_manifest = base_path.with_name(base_path.name + ".manifest.json")
-    if meta.get("partial"):
-        base_path.parent.mkdir(parents=True, exist_ok=True)
-        manifest_bytes = _sidecar_bytes(meta, "_manifest_bytes")
-        skipped_bytes = _sidecar_bytes(meta, "_skipped_bytes")
-        if manifest_bytes is not None:
-            source = meta.get("_manifest_source")
-            if not source or Path(source).resolve() != side_manifest.resolve():
-                side_manifest.write_bytes(manifest_bytes)
-            meta["manifest"] = meta.get("manifest") or str(side_manifest)
-        else:
-            side_manifest.unlink(missing_ok=True)
-            meta["manifest"] = None
-        if skipped_bytes is not None:
-            source = meta.get("_skipped_source")
-            if not source or Path(source).resolve() != side_skip.resolve():
-                side_skip.write_bytes(skipped_bytes)
-            meta["skipped_report"] = meta.get("skipped_report") or str(side_skip)
-        else:
-            side_skip.unlink(missing_ok=True)
-            meta["skipped_report"] = None
-    else:
-        side_skip.unlink(missing_ok=True)
-        side_manifest.unlink(missing_ok=True)
-        meta["skipped_report"] = None
-        meta["manifest"] = None
-
-
 def _fetch_runinfo(a, eutils):
     """类群检索: 增量缓存放临时目录, 用完即删; --keep 才把 runinfo.tsv 复制出来.
     -> (列名, 行, 元数据). 部分结果会把跳过报告与 manifest 保留在保存的 RunInfo/统计文件旁边."""
@@ -247,10 +170,13 @@ def _fetch_runinfo(a, eutils):
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(src, dst)
             print(f"[stats] RunInfo -> {dst}")
-            _sync_sidecars(dst, meta)
+            runinfo_meta.sync_sidecars(dst, meta)
             if dst.name == "runinfo.tsv" and ((dst.parent / "state").is_dir() or (dst.parent / "lists").is_dir()):
                 project_manifest = dst.parent / "state" / "manifest.json"
                 project_skipped = dst.parent / "lists" / "records_skipped.txt"
+                had_inventory = project_manifest.exists() or (dst.parent / "annotate.tsv").exists()
+                if had_inventory:
+                    runinfo_meta.mark_saved_runs_changed(dst.parent, dst)
                 if "_manifest_bytes" in meta:
                     project_manifest.parent.mkdir(parents=True, exist_ok=True)
                     project_manifest.write_bytes(meta["_manifest_bytes"])
@@ -386,7 +312,7 @@ def run(a, eutils=None):
         cols_in, rows, run_meta = _fetch_runinfo(a, eutils)
     else:
         cols_in, rows = _read_rows(path)
-        run_meta = _saved_run_meta(path)
+        run_meta = runinfo_meta.saved_run_meta(path)
         if a.keep is not None:
             print("[stats] --keep 只对类群检索有效, 已忽略")
     has_cat = "category_derived" in cols_in
@@ -433,7 +359,7 @@ def run(a, eutils=None):
     cols, out, total = summarize(ok, a.rank, coarse, group_of, order=[] if raw else None)
     note_lines = notes(coarse, len(empty), sum(num(r.get("size_MB")) == 0 for r in ok), dropped, raw)
     if a.out:
-        _sync_sidecars(Path(a.out), run_meta)
+        runinfo_meta.sync_sidecars(Path(a.out), run_meta)
     if run_meta.get("partial"):
         skipped = run_meta.get("skipped", 0)
         where = run_meta.get("skipped_report")
