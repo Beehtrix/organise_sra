@@ -529,6 +529,30 @@ def test_fill_missing_propagates_rate_limit_before_bisecting():
     assert len([u for u in t.urls if "id=22" in u]) == eu.retries
 
 
+def test_fill_missing_propagates_json_rate_limit_body_before_bisecting():
+    from organise_sra.catalog.runinfo import fill_missing
+    from organise_sra.ncbi.eutils import EutilsError, _error_in
+    from organise_sra.ncbi.parse import parse_runinfo
+
+    assert "rate limit" in _error_in('{"error":"API rate limit exceeded"}', "runinfo")
+
+    header = RUNINFO.splitlines()[0]
+    rows = parse_runinfo(header + "\n" + RUNINFO.splitlines()[1] + "\n")
+    esum = json.dumps({"result": {"uids": ["11", "22"],
+                                  "11": {"uid": "11", "expxml": '<Experiment acc="SRX1"/>'},
+                                  "22": {"uid": "22", "expxml": '<Experiment acc="SRX2"/>'}}})
+
+    def efetch_body(url):
+        if "id=22" in url:
+            return '{"error":"API rate limit exceeded"}'
+        raise AssertionError(f"unexpected url {url}")
+
+    eu, t = fake_eutils([("esummary.fcgi", esum), ("efetch.fcgi", efetch_body)])
+    with pytest.raises(EutilsError, match="rate limit"):
+        fill_missing(eu, ["11", "22"], rows)
+    assert eu.skipped == []
+
+
 def test_uid_repair_skipped_when_history_is_complete(project):
     header = RUNINFO.splitlines()[0]
     r1 = RUNINFO.splitlines()[1]

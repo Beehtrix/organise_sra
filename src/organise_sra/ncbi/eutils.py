@@ -128,6 +128,22 @@ def _urlopen(url, data=None, mode=None):
         return r.read().decode("utf-8", errors="replace")
 
 
+def _json_error(s, j=None):
+    """-> the error reason of an NCBI JSON error body, or None."""
+    if j is None:
+        try:
+            j = json.loads(s)
+        except ValueError:
+            return None
+    if not isinstance(j, dict):
+        return None
+    if "error" in j:
+        return str(j["error"])[:200]
+    if isinstance(j.get("esearchresult"), dict) and j["esearchresult"].get("ERROR"):
+        return str(j["esearchresult"]["ERROR"])[:200]
+    return None
+
+
 def _error_in(body, expect=None):
     s = body.lstrip()
     if expect == "json":
@@ -138,6 +154,10 @@ def _error_in(body, expect=None):
     if expect == "runinfo":
         if "<ERROR>" in s[:3000]:
             return s[s.find("<ERROR>"):][:200]
+        if s.startswith("{"):                   # HTTP-200 JSON error body: keep its reason
+            reason = _json_error(s)
+            if reason:
+                return reason
         rows = [r for r in csv.reader(io.StringIO(s.lstrip("\ufeff"))) if r]
         if not rows or rows[0][0] != "Run":
             return "empty or invalid RunInfo page"
@@ -157,10 +177,7 @@ def _error_in(body, expect=None):
             j = json.loads(s)
         except ValueError:
             return "invalid JSON"
-        if "error" in j:
-            return str(j["error"])[:200]
-        if isinstance(j.get("esearchresult"), dict) and j["esearchresult"].get("ERROR"):
-            return str(j["esearchresult"]["ERROR"])[:200]
+        return _json_error(s, j)
     return None
 
 
