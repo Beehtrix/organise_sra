@@ -182,6 +182,13 @@ def _fetch_runinfo(a, eutils):
                     project_manifest.write_bytes(meta["_manifest_bytes"])
                 else:
                     project_manifest.unlink(missing_ok=True)
+                src_uids = Path(tmp) / "state" / "sra_uids.txt"
+                project_uids = dst.parent / "state" / "sra_uids.txt"
+                if src_uids.exists() and src_uids.resolve() != project_uids.resolve():
+                    project_uids.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(src_uids, project_uids)
+                else:
+                    project_uids.unlink(missing_ok=True)
                 if meta.get("partial") and "_skipped_bytes" in meta:
                     project_skipped.parent.mkdir(parents=True, exist_ok=True)
                     project_skipped.write_bytes(meta["_skipped_bytes"])

@@ -175,6 +175,7 @@ def test_fetch_over_project_runinfo_invalidates_annotations(tmp_path, monkeypatc
     (d / "state").mkdir()
     (d / "state" / "manifest.json").write_text(json.dumps({"date": "2026-12-01", "incremental": True}), encoding="utf-8")
     (d / "state" / "runs_changed.txt").write_text("SRR9\n", encoding="utf-8")
+    (d / "state" / "sra_uids.txt").write_text("11\n22\n", encoding="utf-8")
     complete = {"partial": False, "date": "2026-12-24", "incremental": True}
 
     def fake_run(ns, eutils=None, skipped_path=None):
@@ -183,6 +184,7 @@ def test_fetch_over_project_runinfo_invalidates_annotations(tmp_path, monkeypatc
         (st / "runinfo.tsv").write_text("Run\nSRR1\nSRR2\n", encoding="utf-8")
         (st / "state").mkdir(exist_ok=True)
         (st / "state" / "manifest.json").write_text(json.dumps(complete), encoding="utf-8")
+        (st / "state" / "sra_uids.txt").write_text("11\n", encoding="utf-8")
         return 0
 
     monkeypatch.setattr(runinfo_file.runinfo, "run", fake_run)
@@ -192,3 +194,4 @@ def test_fetch_over_project_runinfo_invalidates_annotations(tmp_path, monkeypatc
     assert json.loads((d / "state" / "manifest.json").read_text(encoding="utf-8")) == complete
     changed = (d / "state" / "runs_changed.txt").read_text(encoding="utf-8").split()
     assert changed == ["SRR9", "SRR1", "SRR2"]
+    assert (d / "state" / "sra_uids.txt").read_text(encoding="utf-8").split() == ["11"]

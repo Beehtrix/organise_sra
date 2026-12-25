@@ -115,6 +115,16 @@ def run(a, eutils=None):
                 shutil.copyfile(manifest_src, project_manifest)
             else:
                 project_manifest.unlink(missing_ok=True)
+            # Keep the incremental UID checkpoint in step with the replaced manifest:
+            # copy the fetch's matching snapshot, or drop the old one when the fetch
+            # produced none (so previous() cannot pair it with the new inventory).
+            src_uids = st / "state" / "sra_uids.txt"
+            project_uids = out.parent / "state" / "sra_uids.txt"
+            if src_uids.exists() and src_uids.resolve() != project_uids.resolve():
+                project_uids.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(src_uids, project_uids)
+            else:
+                project_uids.unlink(missing_ok=True)
             project_skipped = out.parent / "lists" / "records_skipped.txt"
             if partial and skipped_src is not None and skipped_src.exists():
                 project_skipped.parent.mkdir(parents=True, exist_ok=True)
